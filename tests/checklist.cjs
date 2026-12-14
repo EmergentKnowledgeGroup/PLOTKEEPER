@@ -1,5 +1,43 @@
-const {chromium}=require('playwright-core'),assert=require('node:assert/strict'),path=require('node:path'),url=require('node:url');
-(async()=>{let b=await chromium.launch({channel:'msedge',headless:true});try{
-const p=await b.newPage({viewport:{width:1160,height:810}});let errors=[];p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(!r.url().startsWith('file:'))errors.push('network')});await p.goto(url.pathToFileURL(path.resolve('Plotkeeper.html')).href);
-assert.equal(await p.textContent('#percent'),'50%');await p.setViewportSize({width:360,height:800});const upload=async text=>{await p.setInputFiles('#file',{name:'tasks.md',mimeType:'text/plain',buffer:Buffer.from(text)});await p.waitForTimeout(100)};
-await upload('# Team\n- [x] <img src=X>\n```\n- [ ] skip\n```\n- [ ] '+ 'a'.repeat(300));assert.equal(await p.locator('li').count(),2);assert.equal(await p.locator('img').count(),0);assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.selectOption('#status','pending');assert.equal(await p.locator('li').count(),1);await p.fill('#query','absent');assert.equal(await p.locator('li').count(),0);await p.click('#clear');await upload('bad');assert.match(await p.textContent('#error'),/retained/);assert.equal(await p.locator('li').count(),2);await upload('- [ ] sample\n'.repeat(103));await p.click('#more');assert.equal(await p.locator('li').count(),103);await upload('- [ ] t\n'.repeat(5001));assert.match(await p.textContent('#error'),/5,000/);assert.deepEqual(errors,[]);console.log('PASS Edge: sample, narrow layout, filters, inert markup, fence exclusion, invalid retention, paging, bounds and no network');}finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1})
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const url = require('node:url');
+
+(async () => {
+  const browser = await chromium.launch({channel: 'msedge', headless: true});
+  try {
+    const page = await browser.newPage({viewport: {width: 1160, height: 810}});
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => { if (!r.url().startsWith('file:')) errors.push('network'); });
+    await page.goto(url.pathToFileURL(path.resolve('Plotkeeper.html')).href);
+    assert.equal(await page.textContent('#percent'), '50%');
+    await page.setViewportSize({width: 360, height: 800});
+    async function load(name, text, error = '') {
+      await page.setInputFiles('#file', {name, mimeType: 'text/plain', buffer: Buffer.from(text)});
+      await page.waitForFunction(({name, error}) => {
+        const message = document.querySelector('#error').textContent;
+        return error ? message.includes(error) : !message && document.querySelector('#name').textContent === name;
+      }, {name, error}, {timeout: 5000});
+    }
+    await load('team.md', '# Team\n- [x] <img src=X>\n```\n    ```\n- [x] skip\n   ```\t\n- [ ] ' + 'a'.repeat(300));
+    assert.equal(await page.locator('li').count(), 2);
+    assert.equal(await page.locator('img').count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.selectOption('#status', 'pending');
+    assert.equal(await page.locator('li').count(), 1);
+    await page.fill('#query', 'absent');
+    assert.equal(await page.locator('li').count(), 0);
+    await page.click('#clear');
+    await load('invalid.md', 'bad', 'retained');
+    assert.equal(await page.locator('li').count(), 2);
+    await load('long.md', '- [ ] sample\n'.repeat(103));
+    await page.click('#more');
+    assert.equal(await page.locator('li').count(), 103);
+    await load('large.md', '- [ ] t\n'.repeat(5001), '5,000');
+    assert.deepEqual(errors, []);
+    console.log('PASS Edge: desktop, narrow layout, filters, inert markup, indented fences, invalid retention, paging, bounds, no network');
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });

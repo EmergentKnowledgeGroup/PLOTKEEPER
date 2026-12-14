@@ -32,8 +32,8 @@ let tasks=[],limit=100,request=0;
 function parse(text){
   let heading='Checklist',fence='',section=0;const rows=[];
   for(const line of text.split(/\r\n?|\n/)){
-    const mark=line.trim().match(/^(`{3,}|~{3,})/);
-    if(fence){if(mark&&mark[1].startsWith(fence)&&line.trim()===mark[1])fence='';continue}
+    const mark=line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if(fence){if(mark&&mark[1].startsWith(fence)&&/^[ \t]*$/.test(line.slice(mark[0].length)))fence='';continue}
     if(mark){fence=mark[1];continue}
     const title=line.match(/^ {0,3}#{1,6}\s+(.+)/);if(title){heading=title[1].trim();section++;continue}
     const box=line.trim().match(/^[-*+]\s*\[([ xX])\]\s*(.*)$/);
