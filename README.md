@@ -1,5 +1,23 @@
 # Plotkeeper
 
+**See what’s done, what’s next, and what needs review.** Start with a local Markdown checklist or connect a full SpecSwarm dashboard.
+
+![Plotkeeper checklist preview with sample project](docs/images/checklist.png)
+
+### Try it without installing anything
+
+1. Download [Plotkeeper.html](Plotkeeper.html) using **Download raw file** on GitHub. Open the saved file in a modern browser.
+2. Explore the sample, then choose **Open checklist** for a UTF-8 `.md`, `.markdown` or `.txt` file (up to 2 MiB and 5,000 checkbox tasks).
+3. Search by heading or task, or filter to **Pending**. Edit the original and reopen it to refresh.
+
+```md
+# Release
+- [x] Prepare the build
+- [ ] Verify the handoff
+```
+
+This read-only view runs in one browser tab without uploads, external assets, a server or a login. It recognizes `- [ ]` and `- [x]` rows outside fenced code, not every Markdown dialect. It does not run agents or certify completion. For the **live run dashboard**, use the [installation guide](docs/INSTALLATION.md).
+
 ## Upgrading or troubleshooting an existing installation
 
 Version 0.1.13 fixes repeated transcript rereads, unused reviewer-output buffering

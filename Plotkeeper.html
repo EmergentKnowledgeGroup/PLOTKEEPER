@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plotkeeper · Checklist</title>
+<style>
+*{box-sizing:border-box}body{color-scheme:dark;margin:0;background:#0d141e;color:#e9eff6;font:16px/1.55 system-ui,sans-serif}main{width:min(1020px,92%);margin:3vh auto}header,.row,.filters,li{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.row{justify-content:space-between}b{letter-spacing:.15em;font-size:.82rem}b span,.done{color:#70efd0}section{border-radius:22px;background:linear-gradient(120deg,#172b3b,#11292e);padding:clamp(18px,4vw,40px);margin:22px 0;border:1px solid #2c4554}h1{margin:0;font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.2;overflow-wrap:anywhere}h2{font-size:1rem;margin:24px 0 8px;color:#bbcedf;overflow-wrap:anywhere}p,small{color:#aac0ce;margin:6px 0}strong{color:#70efd0;font-size:2rem}progress{width:100%;accent-color:#70efd0;display:block;height:14px;margin:14px 0}input,button,select{font:inherit;color:inherit;background:#172332;border:1px solid #374a60;padding:9px 14px;border-radius:11px;min-width:0;max-width:100%}button,select{cursor:pointer}button:hover{border-color:#70efd0}#open{background:#70efd0;color:#0b2025;font-weight:700}input{flex:1 1 220px}ul{padding:0;margin:0;list-style:none}li{border-bottom:1px solid #223344;padding:14px 6px;flex-wrap:nowrap;overflow-wrap:anywhere}li span:first-child{border:1px solid currentColor;min-width:22px;height:22px;text-align:center;border-radius:7px;line-height:20px}li span:last-child{color:#a8bfce;margin-left:auto;font-size:.82rem}li.done{color:#88cdbd}#error{color:#ffbc9a}#more{margin:12px 0}:focus-visible{outline:3px solid #fccc7d;outline-offset:3px}footer{margin:30px 0;padding-top:14px;border-top:1px solid #334459} [hidden]{display:none}@media(max-width:520px){li span:last-child{display:none}header{gap:6px}button,select{padding-inline:10px}.filters{gap:8px}}
+</style>
+<main>
+<header><b><span>◈</span> PLOTKEEPER</b><button id="open">Open checklist</button><input type="file" id="file" accept=".md,.markdown,.txt" hidden></header>
+<section><small id="mode">SAMPLE · READ ONLY</small><div class="row"><h1 id="name">Launch a project</h1><strong id="percent"></strong></div><progress aria-label="Overall progress" id="progress"></progress><div class="row"><span id="totals"></span><small>Local to this tab</small></div></section>
+<p role="alert" id="error"></p>
+<div class="filters"><input type="search" id="query" aria-label="Search tasks" placeholder="Find a task or section…"><select id="status" aria-label="Task status"><option value="all">All tasks</option><option value="pending">Pending</option><option value="done">Completed</option></select><button id="clear">Reset filters</button></div>
+<p role="status" id="matches"></p><div id="tasks"></div><button id="more" hidden>Show more</button>
+<footer><small>Open a Markdown or text checklist (UTF-8, up to 2 MiB). Use <code>- [ ]</code> and <code>- [x]</code> under headings. Edit your original and reopen it to refresh. No uploads, saved copy or connection to a live run.</small></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const sample=`# Discovery
+- [x] Interview the team
+- [x] Agree on milestones
+- [x] Write the project brief
+# Build
+- [x] Prototype the dashboard
+- [ ] Check keyboard navigation
+- [ ] Review the mobile layout
+# Release
+- [ ] Verify the handoff
+- [ ] Publish release notes`;
+let tasks=[],limit=100,request=0;
+function parse(text){
+  let heading='Checklist',fence='',section=0;const rows=[];
+  for(const line of text.split(/\r\n?|\n/)){
+    const mark=line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if(fence){if(mark&&mark[1].startsWith(fence)&&/^[ \t]*$/.test(line.slice(mark[0].length)))fence='';continue}
+    if(mark){fence=mark[1];continue}
+    const title=line.match(/^ {0,3}#{1,6}\s+(.+)/);if(title){heading=title[1].trim();section++;continue}
+    const box=line.trim().match(/^[-*+]\s*\[([ xX])\]\s*(.*)$/);
+    if(box&&box[2].trim())rows.push({heading,section,text:box[2].trim(),done:box[1]!==' '});
+    if(rows.length>5000)throw Error('Choose a checklist with at most 5,000 tasks.');
+  }
+  if(!rows.length)throw Error('No checkbox tasks found. Try a line starting with - [ ].');return rows;
+}
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function show(reset=true){
+  if(reset)limit=100;
+  const filter=$('status').value,query=$('query').value.trim().toLowerCase();
+  const visible=tasks.filter(t=>(filter==='all'||t.done===(filter==='done'))&&(t.text.toLowerCase().includes(query)||t.heading.toLowerCase().includes(query)));
+  $('matches').textContent=visible.length?`Showing ${Math.min(limit,visible.length)} of ${visible.length} matching tasks`:'No matches. Try resetting filters.';
+  const list=$('tasks');list.replaceChildren();let group,key;
+  for(const task of visible.slice(0,limit)){
+    if(task.section!==key){key=task.section;group=node('ul','');list.append(node('h2',task.heading),group)}
+    const row=node('li','');if(task.done)row.className='done';const icon=node('span',task.done?'✓':'○');icon.setAttribute('aria-label',task.done?'Completed':'Pending');
+    row.append(icon,node('span',task.text),node('span',task.done?'Completed':'Pending'));group.append(row);
+  }
+  $('more').hidden=visible.length<=limit;
+}
+function reset(){ $('status').value='all';$('query').value='';show() }
+function load(rows,name){
+  tasks=rows;const n=tasks.filter(t=>t.done).length;
+  $('name').textContent=name;$('totals').textContent=`${n} completed · ${tasks.length-n} pending`;
+  $('percent').textContent=`${Math.floor(n*100/tasks.length)}%`;$('progress').max=tasks.length;$('progress').value=n;reset();
+}
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+  const file=$('file').files[0];if(!file)return;const ticket=++request;$('file').value='';
+  try{
+    if(file.size>2097152||!(/\.(md|markdown|txt)$/i.test(file.name)))throw Error('Choose a .md, .markdown or .txt file up to 2 MiB.');
+    const data=await file.arrayBuffer();if(ticket!==request)return;
+    load(parse(new TextDecoder('utf-8',{fatal:true}).decode(data)),file.name);
+    $('mode').textContent='LOCAL FILE · READ ONLY';$('error').textContent='';
+  }catch(err){if(ticket===request)$('error').textContent=(err instanceof TypeError?'Use UTF-8 text.':err.message)+' Previous board retained.'}
+};
+$('query').oninput=$('status').onchange=()=>show();$('clear').onclick=reset;$('more').onclick=()=>{limit+=100;show(false)};
+load(parse(sample),'Launch a project');
+</script></html>
