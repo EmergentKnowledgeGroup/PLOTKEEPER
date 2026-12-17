@@ -4,6 +4,8 @@
 
 ![Plotkeeper checklist preview with sample project](docs/images/checklist.png)
 
+**Already have a run ledger?** [Board Link](board_link/README.md) is an optional standalone Windows viewer with expiring, read-only project sharing. No dashboard restart or Workbench installation required.
+
 ### Try it without installing anything
 
 1. Download [Plotkeeper.html](Plotkeeper.html) using **Download raw file** on GitHub. Open the saved file in a modern browser.
