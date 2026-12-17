@@ -1,4 +1,4 @@
-# Plotkeeper Board Link · 0.2.0-rc1
+# Plotkeeper Board Link · 0.2.0-rc2
 
 Read an existing local Plotkeeper ledger without running the dashboard or installing Workbench. This standalone companion targets the 0.1.13 ledger on Windows, not a replacement for the installer, HTTP service or review gate. The separate Plotkeeper.html checklist reader still works without Python. It reads Markdown, not ledger data.
 
@@ -12,3 +12,5 @@ Read an existing local Plotkeeper ledger without running the dashboard or instal
 PK3 only, no HTTP fallback. A loopback-only, serial listener validates a fresh server nonce and HMAC-SHA256 over `PK3`, decimal port, run, project and canonical folder (each NUL-terminated UTF-8), challenge and 33-byte request (title flag, 4-byte big-endian offset, 28 random bytes). A reply is HMAC over `board` plus NUL, request tag and exact JSON bytes, then those bytes. Only aligned 50-row offsets. `plotkeeper.board.v2` adds offset, session-keyed projection revision and per-row SHA256 reference over run, NUL, ledger task ID. A changed revision invalidates page traversal. A reference follows the **source ID**, not the meaning of a rewritten positional slot; never auto-assign by it. Share titles only with both ends opted in.
 
 A private link proves possession, not process provenance or persistent service identity. There is no encryption against privileged local capture. The host and local user are trusted. Closing the listener does not stop the underlying ledger service. Dropping the companion is the entire uninstall. Never downgrade the ledger. This package is separate from the Python wheel and does not change release authority.
+
+RC2 accepts local folder spellings such as a trailing slash, `/.` or Windows forward slashes. The resolved directory is used for pairing. Changing the selected enrollment still invalidates it; reopen the ledger to select a changed run.

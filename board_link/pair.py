@@ -74,6 +74,19 @@ class BoardPair(socketserver.TCPServer):
             raise OSError('No available local pairing port')
         self.timeout = .25
 
+    @classmethod
+    def from_selection(cls, ledger: Path, stamp: os.stat_result, item: tuple,
+                       project: str, *, titles: bool = False) -> BoardPair:
+        """Bind the displayed enrollment without assuming canonical spelling in SQLite."""
+        run, cwd, _, session, root, created = item
+        # __init__ compares resolved folders. Separately check the original, raw
+        # enrollment against the selected row to catch changes while issuing.
+        pair = cls(ledger, run, project, _folder(cwd), titles=titles)
+        if pair.identity != (session, root, created, cwd) or not os.path.samestat(pair.original, stamp):
+            pair.server_close()
+            raise ValueError('Scope changed')
+        return pair
+
     @property
     def code(self) -> str:
         return f'PK3.{self.server_address[1]}.{self.run}.{self.secret.hex()}'

@@ -17,7 +17,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from board_link.board import snapshot
-from board_link.pair import BoardPair, _folder
+from board_link.pair import BoardPair
 
 
 def connect(path):
@@ -42,7 +42,7 @@ def choices(path):
 class Desk:
     def __init__(self, root):
         self.root, self.link, self.items = root, None, []
-        root.title('Plotkeeper   /   Board Link  0.2.0-rc1')
+        root.title('Plotkeeper   /   Board Link  0.2.0-rc2')
         root.minsize(610, 560)
         root.geometry('820x720')
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -185,13 +185,8 @@ class Desk:
     def issue(self):
         self.revoke()
         try:
-            rid, cwd, _, *identity = self.current()
-            folder = _folder(cwd)
-            link = BoardPair(self.file, rid, self.project.get().strip(), folder, titles=self.titles.get())
-            if (list(link.identity[:3]) != identity or not os.path.samestat(link.original, self.stamp)
-                    or str(folder) != cwd):
-                link.server_close()
-                raise ValueError('Scope changed')
+            link = BoardPair.from_selection(self.file, self.stamp, self.current(),
+                                            self.project.get().strip(), titles=self.titles.get())
             self.link = link
             threading.Thread(target=link.serve, daemon=True).start()
             self.code.set(link.code)

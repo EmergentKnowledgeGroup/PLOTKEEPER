@@ -56,6 +56,25 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.ask(titles=True)['tasks'][0]['title'], 'Top secret')
         self.assertEqual(before, self.ledger.db.execute('pragma data_version').fetchone()[0])
 
+    def test_selection_accepts_local_spelling_but_rejects_replaced_scope(self):
+        stamp = self.db.stat()
+        for cwd in (self.root.as_posix() + '/', self.root.as_posix() + '/.', str(self.root)):
+            with self.subTest(cwd=cwd):
+                with self.ledger.db as db:
+                    db.execute('UPDATE runs SET cwd=? WHERE run_id=?', (cwd, self.run_id))
+                item = tuple(db.execute('SELECT run_id,cwd,state,root_session_id,root_key,created_at '
+                                        'FROM runs WHERE run_id=?', (self.run_id,)).fetchone())
+                with BoardPair.from_selection(self.db, stamp, item, 'Studio') as link:
+                    self.assertEqual(link.folder, self.root)
+                    self.assertEqual(link.identity[3], cwd)
+                for index, other in ((1, cwd + '/.'), (1, str(self.root.parent)), (3, 'other-session'),
+                                     (4, 'other-root'), (5, 'another-time')):
+                    changed = item[:index] + (other,) + item[index + 1:]
+                    with self.assertRaises(ValueError):
+                        BoardPair.from_selection(self.db, stamp, changed, 'Studio')
+                with self.assertRaises(ValueError):
+                    BoardPair.from_selection(self.db, self.root.stat(), item, 'Studio')
+
     def test_scope_replay(self):
         self.assertTrue(self.ask())
         self.assertIsNone(self.ask(replay=self.last))
