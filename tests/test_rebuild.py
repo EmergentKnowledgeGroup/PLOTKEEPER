@@ -263,6 +263,23 @@ class Rebuild(unittest.TestCase):
                         self.assertEqual(conn.getresponse().status, expected)
                     finally:
                         conn.close()
+                # A request body can arrive in a separate TCP packet. An early
+                # server close on Windows can turn a 403/405 into WinError 10053.
+                for path, headers, expected in calls:
+                    conn = HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                    try:
+                        conn.putrequest('POST', path)
+                        for key, value in headers.items():
+                            conn.putheader(key, value)
+                        conn.putheader('Content-Length', '2')
+                        conn.endheaders()
+                        threading.Event().wait(.02)
+                        conn.send(b'{}')
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        self.assertIn('error', json.loads(response.read()))
+                    finally:
+                        conn.close()
                 self.assertFalse(self.db.reports(self.rid))
             finally:
                 server.shutdown()

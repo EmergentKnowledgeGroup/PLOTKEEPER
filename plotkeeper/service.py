@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 import re
 from urllib.parse import quote
 from http import HTTPStatus
@@ -854,19 +855,46 @@ class PlotkeeperService:
                 except Exception:
                     self._error(HTTPStatus.INTERNAL_SERVER_ERROR, 'request failed')
 
+            def _reject_post(self, reason: str, status: int) -> None:
+                # Windows may reset an HTTP/1.0 connection with unread input,
+                # losing the rejection. Discard a small, unambiguously framed
+                # body without interpreting it. Never wait indefinitely.
+                self.close_connection = True
+                lengths = self.headers.get_all('Content-Length', [])
+                if (len(lengths) == 1 and 'Transfer-Encoding' not in self.headers
+                        and 'Expect' not in self.headers and re.fullmatch(r'[0-9]{1,5}', lengths[0])):
+                    remaining = int(lengths[0])
+                    deadline = time.monotonic() + 0.25
+                    timeout = self.connection.gettimeout()
+                    try:
+                        while 0 < remaining <= 65536:
+                            budget = deadline - time.monotonic()
+                            if budget <= 0:
+                                break
+                            self.connection.settimeout(budget)
+                            chunk = self.rfile.read1(remaining)
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                    except OSError:
+                        pass
+                    finally:
+                        self.connection.settimeout(timeout)
+                self._json({'error': reason}, status)
+
             def _do_POST(self) -> None:
                 if read_only:
-                    self._json({'error': 'read_only'}, 405)
+                    self._reject_post('read_only', 405)
                     return
                 parsed = urlparse(self.path)
                 # Cross-origin pages may submit forms even without CORS access.
                 origin = self.headers.get('Origin')
                 expected = f'127.0.0.1:{self.server.server_port}'
                 if origin is not None and (origin != 'http://' + expected or self.headers.get('Host') != expected):
-                    self._json({'error': 'untrusted_origin'}, 403)
+                    self._reject_post('untrusted_origin', 403)
                     return
                 if parsed.path.startswith('/api/board/'):
-                    self._json({'error': 'read_only'}, 405)
+                    self._reject_post('read_only', 405)
                     return
                 try:
                     body = self._body()
