@@ -168,3 +168,33 @@ class ScannerRecovery(unittest.TestCase):
         self.path.write_bytes(self.meta + self.row + self.quiet)
         self.assertEqual([o.invoked_specswarm for o in s.scan()], [True])
         self.assertEqual(s.scan(), [])
+
+    def test_rewrite_does_not_duplicate_effects_or_hide_new_copies(self):
+        import json
+        def line(text):
+            return (json.dumps({'payload': {'role': 'user', 'content': text}})+'\n').encode()
+        report = line('report: one')
+        for n in (0, 150):
+            with self.subTest(n=n):
+                path = self.root / f'overlap-{n}.jsonl'
+                prefix = self.meta + self.row + report
+                pad = self.quiet * n
+                path.write_bytes(prefix + line('old') + pad + line('claim: after'))
+                s = self.scanner()
+                first, = s.scan()
+                self.assertTrue(first.invoked_specswarm)
+                self.assertEqual(len(first.reports), 1)
+                path.write_bytes(prefix + line('new') + pad + line('claim: after') + self.quiet)
+                for scan in (s.scan(), self.scanner().scan()):
+                    self.assertFalse(any(o.claims or o.reports or o.invoked_specswarm for o in scan))
+                with path.open('ab') as f:
+                    f.write(report)
+                new, = self.scanner().scan()
+                self.assertEqual(len(new.reports), 1)
+                self.assertFalse(new.invoked_specswarm)
+                path.write_bytes(prefix + line('different') + pad + line('claim: after') + report * 2)
+                changed, = self.scanner().scan()
+                self.assertEqual(len(changed.reports), 1)
+                self.assertEqual(len(changed.claims), 1)
+                self.assertFalse(changed.invoked_specswarm)
+                self.assertEqual(self.scanner().scan(), [])

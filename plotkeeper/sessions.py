@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .activity import active_at_end
 from .models import SessionObservation
@@ -126,7 +126,8 @@ class _Parsed:
 
 
 def parse_session(path: str | os.PathLike[str], data: Iterable[str], *, delta_only: bool = False,
-                  metadata: dict[str, Any] | None = None) -> SessionObservation | None:
+                  metadata: dict[str, Any] | None = None,
+                  accept_event: Callable[[str], bool] | None = None) -> SessionObservation | None:
     """Parse JSONL without ever writing to the source file.
 
     ``metadata`` is read from the stable session_meta line when only a byte delta
@@ -170,16 +171,26 @@ def parse_session(path: str | os.PathLike[str], data: Iterable[str], *, delta_on
         parsed.canonical_root_id = canonical_root_id or parsed.canonical_root_id
         parsed.task_id = task_id or parsed.task_id
         parsed.task_label = task_label or parsed.task_label
-        parsed.invoked = parsed.invoked or _is_user_specswarm(obj)
+        invoked = _is_user_specswarm(obj)
         complete, idle = _event_flags(obj)
-        parsed.complete = parsed.complete or complete
-        parsed.idle = parsed.idle or idle
         parsed.timestamp = obj.get("timestamp") or parsed.timestamp
         p = _payload(obj)
         text = _text(p.get("content") if p.get("role") else p)
-        if p.get("role") == "assistant" and GOAL_COMPLETE_RE.search(text):
+        goal = p.get("role") == "assistant" and GOAL_COMPLETE_RE.search(text)
+        reviews = list(REVIEW_RESULT_RE.finditer(text))
+        attachments = ATTACH_RE.findall(text)
+        match = CLAIM_RE.search(text)
+        report = str(p.get("type", "")).lower() in {"report", "agent_report"} or "report:" in text.lower()
+        if (accept_event is not None and
+                (invoked or complete or idle or goal or reviews or attachments or match or report)
+                and not accept_event(raw)):
+            continue
+        parsed.invoked = parsed.invoked or invoked
+        parsed.complete = parsed.complete or complete
+        parsed.idle = parsed.idle or idle
+        if goal:
             parsed.goal_complete = True
-        for result in REVIEW_RESULT_RE.finditer(text):
+        for result in reviews:
             marker = {
                 "run_id": result.group(1),
                 "verdict": result.group(2).upper(),
@@ -189,11 +200,10 @@ def parse_session(path: str | os.PathLike[str], data: Iterable[str], *, delta_on
             if result.group(4):
                 marker["receipt_locator"] = result.group(4)
             parsed.review_results.append(marker)
-        parsed.attach_run_ids.extend(ATTACH_RE.findall(text))
-        match = CLAIM_RE.search(text)
+        parsed.attach_run_ids.extend(attachments)
         if match:
             parsed.claims.append({"text": match.group(1).strip(), "timestamp": obj.get("timestamp")})
-        if str(p.get("type", "")).lower() in {"report", "agent_report"} or "report:" in text.lower():
+        if report:
             parsed.reports.append({"text": text.strip(), "timestamp": obj.get("timestamp")})
         parsed.evidence.extend(EVIDENCE_RE.findall(text))
     if parsed is None or not sid:
@@ -225,6 +235,7 @@ class _ScanState:
     observed_start: int = 0
     observed_digest: Any = None
     tail_digest: bytes | None = None
+    events: dict[str, int] | None = None
 
 
 class SessionScanner:
@@ -259,7 +270,8 @@ class SessionScanner:
         if self._checkpoint:
             self._set(key, state.offset, checkpoint=[state.signature, state.observed_start,
                       state.head_digest.hex() if state.head_digest else None,
-                      state.observed_digest.hexdigest() if state.observed_digest else None])
+                      state.observed_digest.hexdigest() if state.observed_digest else None,
+                      state.events or {}])
         else:
             self._set(key, state.offset)
         self._files[key] = state
@@ -358,6 +370,22 @@ class SessionScanner:
                                     else saved[3] if saved else None)
                         if expected and observed.hexdigest() != expected:
                             offset, observed = start, hashlib.sha256()
+                    # Re-reading a changed range must not repeat earlier effects.
+                    # Count only event-bearing records, never ordinary transport
+                    # text. Identical new occurrences still count individually.
+                    prior_events = ((previous.events or {}) if previous else
+                                    saved[4] if saved and len(saved) > 4 else {})
+                    if old_head != head_digest:
+                        prior_events = {}
+                    replay = offset == start
+                    events = {} if replay else prior_events.copy()
+
+                    def accept_event(raw):
+                        fingerprint = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+                        count = events.get(fingerprint, 0) + 1
+                        events[fingerprint] = count
+                        return count > prior_events.get(fingerprint, 0)
+
                     handle.seek(offset)
                     consumed_offset = offset
 
@@ -370,12 +398,13 @@ class SessionScanner:
                             consumed_offset = handle.tell()
                             yield raw.decode("utf-8", "ignore")
 
-                    obs = parse_session(path, complete_lines(), delta_only=offset > 0, metadata=metadata)
+                    obs = parse_session(path, complete_lines(), delta_only=offset > 0, metadata=metadata,
+                                        accept_event=accept_event)
                     tail = self._tail(handle, start, consumed_offset)
                     if (_file_signature(os.fstat(handle.fileno()))[:4] != signature[:4]
                             or _file_signature(path.stat()) != signature):
                         continue
-                self._save(key, _ScanState(signature, consumed_offset, head_digest, start, observed, tail))
+                self._save(key, _ScanState(signature, consumed_offset, head_digest, start, observed, tail, events))
                 if obs:
                     found.append(obs)
             except (OSError, UnicodeError):
