@@ -367,6 +367,65 @@ class ScannerRecovery(unittest.TestCase):
             self.scanner().initialize()
         path.write_bytes(history)
         self.assertFalse(any(o.invoked_specswarm for o in self.scanner().scan()))
+        # Bytes refilling a shortened, initially unreadable history cannot
+        # be proven new. Only the request beyond the original fence is new.
+        self.assertEqual(len(self.row), len(self.quiet))
+        with path.open('ab') as f:
+            f.write(self.row)
+        self.assertFalse(any(o.invoked_specswarm for o in self.scanner().scan()))
         with path.open('ab') as f:
             f.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
+
+    def test_relative_root_retains_registered_identity(self):
+        import sqlite3
+        from plotkeeper.sessions import SessionScanner
+        # Directory is under the test working drive, including Windows CI.
+        with tempfile.TemporaryDirectory(dir='.') as directory:
+            root = Path(os.path.relpath(directory))
+            path = root / 'anonymous.jsonl'
+            path.write_bytes(self.meta + self.quiet)
+            database = self.root / 'reg.db'
+            db = sqlite3.connect(database)
+            try:
+                with db:
+                    db.execute('CREATE TABLE threads(id TEXT,rollout_path TEXT)')
+                    db.execute('INSERT INTO threads VALUES(?,?)', ('fixture',str(path.absolute())))
+            finally:
+                db.close()
+            scanner = SessionScanner(root, self.db.watermark, self.db.set_watermark)
+            with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+                scanner.initialize(ThreadCatalog(database, root).locked_session)
+            replacement = root / 'replacement'
+            replacement.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+            replacement.replace(path)
+            self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+            self.assertEqual(scanner.scan(), [])
+
+    def test_incomplete_copy_preserves_original_fence_until_identity_is_known(self):
+        sid = b'0191f831-af09-7200-b9c9-006dcf120001'
+        path = self.root / ('rollout-2026-11-01T12-13-14-' + sid.decode() + '.jsonl')
+        meta = self.meta.replace(b'fixture', sid)
+        for locked in (True, False):
+            for different in (False, True):
+                for cut in (0, 11, len(meta)-1, len(meta), len(meta)+10):
+                    with self.subTest(locked=locked, different=different, cut=cut):
+                        path.write_bytes(meta + self.row)
+                        scanner = self.scanner()
+                        if locked:
+                            with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+                                scanner.initialize()
+                        else:
+                            scanner.initialize()
+                        new_id = sid[:-1]+b'2' if different else sid
+                        data = meta.replace(sid, new_id)+self.row
+                        path.write_bytes(data[:cut])
+                        self.assertFalse(any(o.invoked_specswarm for o in scanner.scan()))
+                        with path.open('ab') as out:
+                            out.write(data[cut:])
+                        seen = [o.session_id for o in self.scanner().scan() if o.invoked_specswarm]
+                        self.assertEqual(seen, [new_id.decode()] if different else [])
+                        self.assertEqual(self.scanner().scan(), [])
+                        with path.open('ab') as out:
+                            out.write(self.row)
+                        self.assertEqual([o.session_id for o in self.scanner().scan() if o.invoked_specswarm], [new_id.decode()])

@@ -354,6 +354,10 @@ class SessionScanner:
                         continue
                     size = signature[2]
                     head = handle.readline()
+                    # Empty or partially copied headers cannot establish identity.
+                    # Do not replace a real checkpoint with a temporary digest.
+                    if not head.endswith(b'\n'):
+                        continue
                     head_digest = hashlib.sha256(head).digest()
                     prior = previous.signature if previous else tuple(saved[0]) if saved else None
                     old_head = previous.head_digest if previous else (
@@ -387,10 +391,14 @@ class SessionScanner:
                     if old_head is not None and old_head != head_digest:
                         offset = 0
                     elif size < offset:
-                        # A restore within this session can discard recent
-                        # observations without making pre-activation rows new.
+                        # A same-session copy can pause on ANY row boundary,
+                        # including just after the metadata. Never shrink the
+                        # original fence: a refill below it may be old commands.
+                        # A distinct session has already reset offset above.
                         fence = previous.observed_start if previous else saved[1] if saved else 0
-                        offset = self._boundary(handle, min(size, fence))
+                        if size < fence:
+                            continue
+                        offset = self._boundary(handle, fence)
                     elif offset and not old_head:
                         offset = self._boundary(handle, offset)
                     # Restore the observed range once after restart. Exclude the
@@ -492,7 +500,7 @@ class ThreadCatalog:
             db = sqlite3.connect(self.path.absolute().as_uri() + '?mode=ro', uri=True, timeout=0.1)
             try:
                 rows = db.execute('SELECT id FROM threads WHERE rollout_path=? LIMIT 2',
-                                  (str(path),)).fetchall()
+                                  (os.path.abspath(path),)).fetchall()
             finally:
                 db.close()
         except (OSError, sqlite3.Error):
