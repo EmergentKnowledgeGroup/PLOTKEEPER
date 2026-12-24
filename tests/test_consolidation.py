@@ -92,6 +92,33 @@ class ScannerRecovery(unittest.TestCase):
         from plotkeeper.sessions import SessionScanner
         return SessionScanner(self.root, self.db.watermark, self.db.set_watermark)
 
+    def test_header_truncated_between_activation_reads(self):
+        # Force the boundary read and header read into different I/O buffers.
+        original = self.meta + b' ' * 70000 + self.row
+        for cut in (0, 11, len(self.meta) - 1):
+            for restart in (False, True):
+                with self.subTest(cut=cut, restart=restart):
+                    self.path.write_bytes(original)
+                    scanner = self.scanner()
+                    boundary = scanner._boundary
+
+                    def interrupt(handle, end):
+                        offset = boundary(handle, end)
+                        self.path.write_bytes(self.meta[:cut])
+                        return offset
+
+                    with mock.patch.object(scanner, '_boundary', interrupt):
+                        scanner.initialize()
+                    self.assertEqual(self.path.stat().st_size, cut)
+                    if restart:
+                        scanner = self.scanner()
+                    self.path.write_bytes(original)
+                    self.assertFalse(any(o.invoked_specswarm for o in scanner.scan()))
+                    with self.path.open('ab') as stream:
+                        stream.write(self.row)
+                    self.assertEqual([o.invoked_specswarm for o in scanner.scan()], [True])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_partial_record_at_activation(self):
         self.path.write_bytes(self.meta + self.row[:-3])
         s = self.scanner()

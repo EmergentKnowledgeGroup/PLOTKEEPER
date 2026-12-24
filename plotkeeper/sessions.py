@@ -306,7 +306,12 @@ class SessionScanner:
                             end = self._boundary(handle, end)
                             if end:
                                 handle.seek(0)
-                                activation_head = hashlib.sha256(handle.readline()).digest()
+                                # A copy may truncate between the boundary and
+                                # header reads. Keep the fence provisional until
+                                # a complete header can establish identity.
+                                head = handle.readline()
+                                if head.endswith(b'\n'):
+                                    activation_head = hashlib.sha256(head).digest()
                 except OSError:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
