@@ -295,17 +295,21 @@ class SessionScanner:
             except FileNotFoundError:
                 continue
             end = signature[2]
+            activation_head = None
             if self._checkpoint:
                 try:
                     with path.open('rb') as handle:
                         opened = _file_signature(os.fstat(handle.fileno()))
                         if opened[:2] == signature[:2] and opened[2] >= end:
                             end = self._boundary(handle, end)
+                            if end:
+                                handle.seek(0)
+                                activation_head = hashlib.sha256(handle.readline()).digest()
                 except OSError:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
                     pass
-            self._save(str(path), _ScanState(signature, end, observed_start=end))
+            self._save(str(path), _ScanState(signature, end, activation_head, observed_start=end))
 
     def scan(self) -> list[SessionObservation]:
         found: list[SessionObservation] = []
@@ -336,8 +340,11 @@ class SessionScanner:
                     prior = previous.signature if previous else tuple(saved[0]) if saved else None
                     old_head = previous.head_digest if previous else (
                         bytes.fromhex(saved[2]) if saved and saved[2] else None)
-                    if (size < offset or (prior and (signature[:2] != prior[:2]))
-                            or (old_head is not None and old_head != head_digest)):
+                    # Atomic save/restore may replace the file without changing
+                    # the session. Keep its activation fence, but revalidate the
+                    # observed range on a new file instead of assuming append.
+                    replaced = prior is not None and signature[:2] != prior[:2]
+                    if size < offset or (old_head is not None and old_head != head_digest):
                         offset = 0
                     elif offset and not old_head:
                         offset = self._boundary(handle, offset)
@@ -354,7 +361,7 @@ class SessionScanner:
                     start = previous.observed_start if previous else saved[1] if saved else offset
                     start = min(offset, start)
                     observed = hashlib.sha256()
-                    if offset and previous and previous.observed_digest is not None and size > prior[2]:
+                    if offset and previous and not replaced and previous.observed_digest is not None and size > prior[2]:
                         if (previous.tail_digest is not None and
                                 self._tail(handle, start, offset) != previous.tail_digest):
                             offset = start

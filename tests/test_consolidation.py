@@ -220,3 +220,34 @@ class ScannerRecovery(unittest.TestCase):
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
         self.assertEqual(self.db.scan_checkpoint(str(self.path))[1][1], len(self.meta))
         self.assertEqual(self.scanner().scan(), [])
+
+    def test_copied_activation_history_is_not_new_work(self):
+        from plotkeeper import PlotkeeperService
+        for mode in ('identical','ordinary','new_invocation','new_session'):
+            with self.subTest(mode=mode):
+                root = self.root / mode
+                root.mkdir()
+                path = root / 'session.jsonl'
+                history = self.meta + self.row
+                path.write_bytes(history)
+                def boot():
+                    return PlotkeeperService(ledger_path=root/'db', sessions_root=root,
+                        codex_state_path=root/'none', session_index_path=root/'index')
+                service = boot()
+                try:
+                    self.assertEqual(service.poll_once(), [])
+                finally:
+                    service.close_db()
+                replacement = root / 'replacement'
+                replacement.write_bytes({'identical': history, 'ordinary': history+self.quiet,
+                    'new_invocation': history+self.row,
+                    'new_session': history.replace(b'fixture', b'another')}[mode])
+                replacement.replace(path)
+                service = boot()
+                try:
+                    expected = ['run_enrolled'] if mode in ('new_invocation','new_session') else []
+                    self.assertEqual([e['type'] for e in service.poll_once()], expected)
+                    self.assertEqual(service.poll_once(), [])
+                    self.assertEqual(service.ledger.watch_candidates(), [])
+                finally:
+                    service.close_db()
