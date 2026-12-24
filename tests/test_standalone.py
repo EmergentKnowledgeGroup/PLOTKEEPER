@@ -107,6 +107,26 @@ class Standalone(TestCase):
             for path in ['poll', 'open-browser', 'runs/'+self.rid+'/check-in', 'runs/'+self.rid+'/retry-review']:
                 call('POST', '/api/'+path, status=405)
 
+    def test_parent_spelling_and_duplicate(self):
+        child = self.file.parent / 'child'
+        child.mkdir()
+        alias = child / '..' / self.file.name
+        self.assertEqual(ChecklistView([str(alias)]).read(), self.v.read())
+        with self.assertRaises(ValueError):
+            ChecklistView([str(self.file), str(alias)])
+
+    def test_linked_file_and_directory_rejected(self):
+        direct = self.file.parent / 'alias.md'
+        folder = self.file.parent / 'alias'
+        try:
+            direct.symlink_to(self.file)
+            folder.symlink_to(self.file.parent, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        for path in (direct, folder / self.file.name):
+            with self.assertRaises(ValueError):
+                ChecklistView([str(path)]).read()
+
     def test_duplicate_or_incorrect_files(self):
         with self.assertRaises(ValueError):
             ChecklistView([str(self.file)]*2)

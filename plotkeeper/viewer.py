@@ -17,12 +17,25 @@ MAX_TASKS = 5000
 _SAMPLE = '- [x] Open the local board\n- [x] Check progress\n- [ ] Filter a task\n- [ ] Open your own checklist'
 
 
+def _regular_entry(path: Path):
+    # Short Windows names and '..' change spelling when resolved. Check
+    # components directly instead, including parents traversed before '..'.
+    for part in (*reversed(path.parents), path):
+        entry = part.lstat()
+        if (stat.S_ISLNK(entry.st_mode) or
+                getattr(entry, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError('Use a regular file, not a link.')
+    if not stat.S_ISREG(entry.st_mode):
+        raise ValueError('Use a regular file, not a link.')
+    return entry
+
+
 class ChecklistView:
     """Publish a whole snapshot, or keep the last good one with an explicit warning."""
 
     def __init__(self, paths: list[str]):
         self.paths = [Path(p).absolute() for p in paths]
-        if len(paths) > 16 or len(set(self.paths)) != len(paths):
+        if len(paths) > 16 or len({os.path.normcase(os.path.normpath(p)) for p in self.paths}) != len(paths):
             raise ValueError('Choose up to 16 distinct checklists.')
         self.key = secrets.token_urlsafe(32)
         self.warning = None
@@ -39,9 +52,7 @@ class ChecklistView:
         for path in self.paths:
             if path.suffix.lower() not in ('.md', '.markdown', '.txt'):
                 raise ValueError('Select a Markdown or plain text checklist.')
-            entry = path.lstat()
-            if not stat.S_ISREG(entry.st_mode) or path.resolve(strict=True) != path:
-                raise ValueError('Use a regular file, not a link.')
+            entry = _regular_entry(path)
             with path.open('rb') as f:
                 before = os.fstat(f.fileno())
                 if not os.path.samestat(before, entry):
@@ -50,7 +61,7 @@ class ChecklistView:
                 after = os.fstat(f.fileno())
             if len(data) > remaining:
                 raise ValueError('Checklists exceed the combined 2 MiB limit.')
-            if (not os.path.samestat(before, path.stat()) or len(data) != before.st_size
+            if (not os.path.samestat(before, _regular_entry(path)) or len(data) != before.st_size
                     or before.st_mtime_ns != after.st_mtime_ns or after.st_size != len(data)):
                 raise ValueError('File is changing; retry shortly.')
             remaining -= len(data)

@@ -48,6 +48,13 @@ const path = require('node:path');
     assert.equal(await page.locator('.task-row').count(),1);
     await page.click('.task-button');
     assert.equal(await page.textContent('#detail-heading'),'Item 995');
+    runs.push({run_id:'3', title:'New arrival', state:'OPEN', project_name:'Fixture'});
+    await page.click('#refresh');
+    await page.waitForSelector('[data-run-id="3"]', {state:'attached'});
+    await page.waitForSelector('#refresh:enabled');
+    assert.equal(await page.inputValue('#run-selector'),'2');
+    assert.equal(await page.textContent('#detail-heading'),'Item 995');
+    assert.equal(await page.inputValue('#task-filter'),'item 995');
     for(const width of [1280,390]) {
       await page.setViewportSize({width,height:840});
       await page.evaluate(()=>window.scrollTo(0,0));

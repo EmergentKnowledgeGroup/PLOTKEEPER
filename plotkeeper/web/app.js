@@ -222,13 +222,33 @@
     }
   }
 
+  async function refreshInventory(id, version) {
+    try {
+      const payload = await getJson('/api/runs');
+      if (version !== selectionVersion || state.run?.id !== id || !$('#run-picker-menu').hidden) return;
+      const runs = asArray(payload?.runs ?? payload).map(normalizeRun).filter(run => run.id);
+      // A directly opened historical run need not appear in the active list.
+      const selected = runs.find(run => run.id === id);
+      state.runs = selected ? runs : [...runs, state.run];
+      renderRunSelector();
+      $('#run-selector').value = id;
+      setPickerValue(selected || state.run);
+      setConnection('online', `${runs.length} active run${runs.length === 1 ? '' : 's'}`);
+    } catch (error) {
+      if (version === selectionVersion) setConnection('error', 'Run list unavailable');
+    }
+  }
+
   let refreshing = false;
   async function refresh() {
     if (refreshing || document.hidden || $('#run-picker-button').getAttribute('aria-expanded') === 'true') return;
     refreshing = true;
     $('#refresh').disabled = true;
     try {
-      if (state.run) await loadRun(state.run.id, true);
+      if (state.run && !viewer) {
+        const id = state.run.id;
+        await Promise.all([refreshInventory(id, selectionVersion), loadRun(id, true)]);
+      } else if (state.run) await loadRun(state.run.id, true);
       else await loadRuns();
     } finally {
       refreshing = false;
