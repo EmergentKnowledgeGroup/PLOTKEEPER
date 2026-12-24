@@ -43,10 +43,11 @@ class LaunchResourceTests(unittest.TestCase):
 
     def test_optional_localtools_does_not_break_public_installs(self):
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(review_runner, 'LAZY_MCP_ROOT', Path(td) / 'absent'), \
                 mock.patch.dict(os.environ, {}, clear=True):
             args = ['codex.exe', 'exec', 'test']
-            self.assertEqual(review_runner.scoped_review_args(args), args)
+            with mock.patch.object(review_runner, '_verify_runtime') as verify:
+                self.assertEqual(review_runner.scoped_review_args(args), args)
+                verify.assert_not_called()
             with self.assertRaises(review_runner.ReviewToolsUnavailable):
                 review_runner.scoped_review_args(args, lazy_root=Path(td) / 'explicit')
 

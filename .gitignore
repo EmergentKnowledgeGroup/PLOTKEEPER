@@ -11,3 +11,6 @@ examples/.demo-runtime/
 build/
 dist/
 *.egg-info/
+.pair-demo-*/
+examples/.trial-*/
+runtime/tmp/

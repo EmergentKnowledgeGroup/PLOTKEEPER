@@ -4,6 +4,18 @@
 (() => {
   'use strict';
 
+  let selectionVersion = 0;
+  const taskById = new Map();
+  const childrenByParent = new Map();
+  function indexTasks(tasks) {
+    taskById.clear(); childrenByParent.clear();
+    for (const task of tasks) {
+      taskById.set(task.id, task);
+      if (!task.parentId) continue;
+      if (!childrenByParent.has(task.parentId)) childrenByParent.set(task.parentId, []);
+      childrenByParent.get(task.parentId).push(task);
+    }
+  }
   const state = { runs: [], run: null, contract: null, tasks: [], events: [], reports: [], sessions: [], selected: null, filter: '', selectionRequired: false };
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -15,6 +27,24 @@
   const asArray = (value) => Array.isArray(value) ? value : [];
   const escape = (value) => text(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  const mode = document.body.dataset.mode;
+  const viewer = mode === 'checklist';
+  const viewKey = viewer ? new URLSearchParams(location.hash.slice(1)).get('view') : null;
+  if (mode) {
+    $('.goal-copy .eyebrow').textContent = viewer ? 'Local checklist · read only' : 'Demo · read only';
+    $('#follow').checked = viewer;
+    $('.brand').href = location.href;
+  }
+  if (viewer) {
+    document.title = 'Plotkeeper · Checklist';
+    $('.working-copy .eyebrow').textContent = 'Selected task';
+    $('.board-toolbar .eyebrow').textContent = 'Local files';
+    $('#work-heading').textContent = 'Checklist';
+    $$('.summary-grid .label').forEach((label, i) => {
+      label.textContent = ['Source', 'How to update', 'Completion'][i];
+    });
+    $('#pending-only').addEventListener('change', filterTasks);
+  }
   function normalizeRun(raw = {}) {
     return { ...raw,
       id: text(raw.run_id ?? raw.id ?? raw.runId, ''),
@@ -63,7 +93,7 @@
       message.textContent = `${label} launch failed${launch.returncode === null ? '' : ` (exit ${launch.returncode})`}. ${launch.diagnostic === 'launch_identity_unknown' ? 'Worker identity could not be recovered; verify the orphaned process before recovery. Retry is blocked.' : `Automatic retries are paused. ${statusLabel(launch.diagnostic)}.`}`;
     } else { message.textContent = `${label} ${launch.status === 'STARTING' ? 'is starting' : 'is running'}. This root is reserved until the worker exits.`; }
     strip.appendChild(message);
-    if (launch.retry_available) {
+    if (!mode && launch.retry_available) {
       const button = document.createElement('button'); button.type = 'button'; button.id = 'retry-review'; button.className = 'button button-outline'; button.textContent = 'Retry review';
       button.addEventListener('click', async () => {
         const runId = run.id; button.disabled = true; button.textContent = 'Retrying…';
@@ -98,12 +128,15 @@
   function formatProgress(value) { return value === null ? '—' : `${Math.max(0, Math.min(100, value))}%`; }
 
   async function getJson(url, options) {
-    const response = await fetch(url, { headers: { Accept: 'application/json' }, ...options });
+    const response = await fetch(url, { headers: { Accept: 'application/json',
+      ...(viewKey ? { 'X-Plotkeeper-Viewer': viewKey } : {}) }, redirect: 'error', signal: AbortSignal.timeout(12000), ...options });
     if (!response.ok) throw new Error(`API ${response.status}`);
     return response.json();
   }
 
   function renderSelectionState(message) {
+    selectionVersion++;
+    indexTasks([]); state.selected = null;
     state.selectionRequired = true; state.run = null; state.contract = null; state.tasks = []; state.events = []; state.reports = []; state.sessions = [];
     const selector = $('#run-selector');
     let placeholder = selector.querySelector('option[value=""]');
@@ -113,6 +146,7 @@
     renderBoard([]); $('#board-message').hidden = false; $('#board-message').textContent = message;
     $('#reconstruct-plan').hidden = true;
     renderReviewLaunch(null);
+    $('#run-progress-value').textContent = '—'; $('#run-progress-bar').style.width = '0%';
     $('#run-goal').textContent = 'Select an active run'; $('#run-state').textContent = 'SELECTION REQUIRED'; $('#run-state').className = 'run-state state-unknown';
     $('#working-title').textContent = 'No run selected'; $('#working-meta').textContent = 'Plotkeeper will not guess between active tasks.'; $('#check-in').disabled = true;
     renderContract(null); clearDetail();
@@ -153,54 +187,110 @@
   }
 
   function setBoundUrl(run) {
-    if (!run?.id) return;
+    if (!run?.id || viewer) return;
     const params = new URLSearchParams(); params.set('run_id', run.id); if (run.rootSession) params.set('session_id', run.rootSession);
     window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
   }
 
   async function loadRuns() {
+    const version = selectionVersion;
     try {
       const payload = await getJson('/api/runs');
+      if (version !== selectionVersion) return;
       state.runs = asArray(payload?.runs ?? payload).map(normalizeRun).filter(run => run.id);
       setConnection('online', `${state.runs.length} run${state.runs.length === 1 ? '' : 's'}`);
       renderRunSelector();
       const locator = boundLocator();
+      if (viewer && locator?.runId) return loadRun(locator.runId);
       if (locator) {
         const query = new URLSearchParams(); if (locator.runId) query.set('run_id', locator.runId); if (locator.sessionId) query.set('session_id', locator.sessionId);
         try {
           const resolved = await getJson(`/api/current?${query.toString()}`); const exact = normalizeRun(resolved?.run ?? resolved);
-          if (!exact.id) throw new Error('locator did not resolve a run');
+          if (version !== selectionVersion) return;
+          if (!exact.id || (locator.runId && exact.id !== locator.runId)) throw new Error('locator did not resolve a run');
           if (!state.runs.some(run => run.id === exact.id)) state.runs.push(exact);
           renderRunSelector(); $('#run-selector').value = exact.id; setPickerValue(exact); await loadRun(exact.id); return;
-        } catch (error) { renderSelectionState(`The requested run is unavailable (${error.message}). Choose an active run from the selector.`); return; }
+        } catch (error) { if (version !== selectionVersion) return; renderSelectionState(`The requested run is unavailable (${error.message}). Choose an active run from the selector.`); return; }
       }
       if (state.runs.length === 1) { $('#run-selector').value = state.runs[0].id; setPickerValue(state.runs[0]); setBoundUrl(state.runs[0]); await loadRun(state.runs[0].id); return; }
       renderSelectionState(state.runs.length ? 'Multiple active runs found. Choose the exact task above.' : 'No active run is available. Plotkeeper will not infer one.');
     } catch (error) {
+      if (version !== selectionVersion) return;
       setConnection('error', 'API unavailable');
       $('#board-message').textContent = `Could not load runs (${error.message}).`;
       $('#board-message').classList.add('has-error');
     }
   }
 
-  async function loadRun(id) {
+  let refreshing = false;
+  async function refresh() {
+    if (refreshing || document.hidden || $('#run-picker-button').getAttribute('aria-expanded') === 'true') return;
+    refreshing = true;
+    $('#refresh').disabled = true;
+    try {
+      if (state.run) await loadRun(state.run.id, true);
+      else await loadRuns();
+    } finally {
+      refreshing = false;
+      $('#refresh').disabled = false;
+    }
+  }
+  $('#refresh').addEventListener('click', refresh);
+  setInterval(() => { if ($('#follow').checked && (state.run || !state.runs.length)) refresh(); }, 4000);
+
+  let lastSnapshot = '';
+  async function loadRun(id, updating = false) {
     const runFromList = state.runs.find(run => run.id === id);
     if (!runFromList) { renderSelectionState('That run is not in the active inventory. Choose an active run.'); return; }
-    state.selectionRequired = false; state.run = runFromList; setRunHeader(state.run); setPickerValue(state.run); $('#check-in').disabled = false; setBoundUrl(state.run);
+    if (!updating) {
+      lastSnapshot = '';
+      $('#snapshot-status').textContent = '';
+      renderSelectionState('Loading this run…');
+      $('#run-selector').value = id; setPickerValue(runFromList); setBoundUrl(runFromList);
+      $('#check-in').textContent = 'Request check-in'; $('#check-in').classList.remove('is-requested');
+      $('#reconstruct-plan').disabled = false; $('#reconstruct-plan').textContent = 'Reconstruct plan';
+    }
+    const version = selectionVersion;
     try {
       const payload = await getJson(`/api/runs/${encodeURIComponent(id)}`);
+      if (version !== selectionVersion) return;
+      $('#snapshot-status').textContent = payload.warning || `Checked ${new Date().toLocaleTimeString()}`;
+      $('#snapshot-status').classList.toggle('warning', !!payload.warning);
+      const snapshot = JSON.stringify(payload);
+      if (updating && snapshot === lastSnapshot) return;
+      lastSnapshot = snapshot;
+      const selected = updating ? taskById.get(state.selected) : null;
       state.run = normalizeRun(payload?.run ?? payload);
       if (!state.run.id || state.run.id !== id) throw new Error('the API returned a different run');
+      state.selectionRequired = false; $('#check-in').disabled = false;
       renderContract(payload?.contract ?? null);
       state.tasks = asArray(payload?.tasks ?? payload?.run?.tasks).map(normalizeTask);
+      if (viewer) {
+        for (const task of state.tasks) {
+          task.progress = task.status === 'completed' ? 100 : 0;
+          task.purpose = task.source;
+          task.preserve = ['Edit the original file and save.', 'Refresh here or enable Follow changes.'];
+          task.summary = task.progress ? 'Marked complete in the file.' : 'Use - [x] to mark this task complete.';
+        }
+      }
+      indexTasks(state.tasks);
       state.events = asArray(payload?.events ?? payload?.run?.events);
       state.reports = asArray(payload?.reports ?? payload?.run?.reports);
       state.sessions = asArray(payload?.sessions ?? payload?.run?.sessions);
       const fallback = state.tasks.length === 1 && state.tasks[0].source === 'codex:thread-title';
       $('#reconstruct-plan').hidden = !fallback;
-      setRunHeader(state.run); renderBoard(state.tasks); selectTask(state.run.currentTaskId || state.tasks[0]?.id, false);
+      if (!fallback && state.tasks.length && state.run.progress === null) {
+        const done = state.tasks.filter(t => t.status.toLowerCase() === 'completed').length;
+        state.run.progress = Math.floor(100 * done / state.tasks.length);
+      }
+      setRunHeader(state.run); renderBoard(state.tasks);
+      const same = selected && taskById.get(selected.id)?.title === selected.title;
+      const next = same ? selected.id : state.run.currentTaskId || state.tasks[0]?.id;
+      selectTask(viewer ? visibleSelection(next) : next, false);
       $('#board-updated').textContent = state.run.updatedAt ? `Updated ${formatDate(state.run.updatedAt)}` : 'Updated time unknown';
     } catch (error) {
+      if (version !== selectionVersion) return;
+      $('#snapshot-status').textContent = 'Read failed · refresh to retry';
       renderSelectionState(`Run ${escape(id)} is unavailable (${error.message}). Plotkeeper did not fall back to another run.`);
     }
   }
@@ -208,12 +298,30 @@
   function groupTasks(tasks) {
     const groups = new Map();
     tasks.forEach(task => { if (!groups.has(task.workstream)) groups.set(task.workstream, []); groups.get(task.workstream).push(task); });
-    return [...groups.entries()].map(([name, group]) => ({ name, tasks: group.filter(task => !task.parentId || !group.some(candidate => candidate.id === task.parentId)) }));
+    return [...groups.entries()].map(([name, group]) => {
+      const ids = new Set(group.map(task => task.id));
+      return { name, tasks: group.filter(task => !task.parentId || !ids.has(task.parentId)) };
+    });
   }
-  function childrenOf(task) { return state.tasks.filter(child => child.parentId === task.id); }
+  function childrenOf(task) { return childrenByParent.get(task.id) ?? []; }
+  function visibleSelection(id) {
+    const rows = $$('.task-row');
+    return rows.some(row => row.dataset.taskId === id) ? id : rows[0]?.dataset.taskId;
+  }
+  function filterTasks() {
+    renderBoard(state.tasks);
+    if (viewer) selectTask(visibleSelection(state.selected), false);
+    else if (state.selected) selectTask(state.selected, false);
+  }
   function renderBoard(tasks) {
-    const host = $('#workstreams'); host.replaceChildren(); const groups = groupTasks(tasks.filter(task => !state.filter || `${task.title} ${task.id} ${task.owner}`.toLowerCase().includes(state.filter)));
-    $('#board-count').textContent = `${tasks.length} task${tasks.length === 1 ? '' : 's'} · ${groups.length} workstream${groups.length === 1 ? '' : 's'}`;
+    const host = $('#workstreams');
+    host.replaceChildren();
+    const pending = viewer && $('#pending-only').checked;
+    const visible = tasks.filter(task => (!pending || task.status !== 'completed') &&
+      (!state.filter || `${task.title} ${task.id} ${task.owner} ${task.workstream} ${task.status}`.toLowerCase().includes(state.filter)));
+    const groups = groupTasks(visible);
+    const count = visible.length === tasks.length ? tasks.length : `${visible.length} of ${tasks.length}`;
+    $('#board-count').textContent = `${count} task${tasks.length === 1 ? '' : 's'} · ${groups.length} workstream${groups.length === 1 ? '' : 's'}`;
     $('#board-shell')?.classList.toggle('has-data', Boolean(tasks.length));
     if (!groups.length) { $('#board-message').hidden = false; if (!state.selectionRequired) $('#board-message').textContent = tasks.length ? 'No tasks match this filter.' : 'No tasks are attached to this run.'; return; } $('#board-message').hidden = true;
     groups.forEach((group, groupIndex) => {
@@ -235,26 +343,37 @@
   }
 
   function selectTask(id, scroll = true) {
-    const task = state.tasks.find(candidate => candidate.id === id); if (!task) { clearDetail(); return; } state.selected = task.id;
-    $$('.task-row').forEach(row => { const selected = row.dataset.taskId === task.id || childrenOf(state.tasks.find(item => item.id === row.dataset.taskId) || {}).some(child => child.id === task.id); row.classList.toggle('is-open', selected); });
+    const task = taskById.get(id); if (!task) { clearDetail(); return; } state.selected = task.id;
+    $$('.task-row').forEach(row => {
+      const selected = row.dataset.taskId === task.id || row.dataset.taskId === task.parentId;
+      row.classList.toggle('is-open', selected);
+      $('.task-button', row).setAttribute('aria-expanded', String(selected));
+    });
     $$('.subtask').forEach(sub => sub.classList.toggle('is-selected', sub.dataset.taskId === task.id));
     $('#detail-path').textContent = `${task.workstream} · ${task.id}`; $('#detail-heading').textContent = task.title;
     const detailState = $('#detail-status'); detailState.className = `run-state ${statusClass(task.status)}`; detailState.textContent = statusLabel(task.status).toUpperCase();
-    $('#working-title').textContent = task.title; $('#working-meta').textContent = `${statusLabel(task.status)} · ${task.owner} · ${formatProgress(task.progress)}`;
+    $('#working-title').textContent = task.title; $('#working-meta').textContent = viewer ? `${task.source} · ${statusLabel(task.status)}` : `${statusLabel(task.status)} · ${task.owner} · ${formatProgress(task.progress)}`;
     $('#detail-change').textContent = task.purpose; $('#detail-return').textContent = task.summary;
     $('#detail-preserve').innerHTML = (task.preserve.length ? task.preserve : ['Evidence-backed status only.', 'A worker claim does not close the parent run.', 'Unrelated work remains outside this task.']).map(item => `<li>${escape(item)}</li>`).join('');
     renderTimeline(task); renderEvidence(task); renderReports(task); renderAgents(task); if (scroll) document.querySelector('.inspector')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
-  function clearDetail() { $('#detail-path').textContent = 'Run detail'; $('#detail-heading').textContent = 'Select a task'; $('#detail-status').textContent = 'UNKNOWN'; $('#detail-status').className = 'run-state state-unknown'; $('#working-title').textContent = 'No active task reported'; }
+  function clearDetail() {
+    for (const key of ['change', 'return', 'preserve', 'timeline', 'evidence', 'reports', 'agents']) {
+      $(`#detail-${key}`).replaceChildren();
+    }
+    state.selected = null;
+    if (viewer) $('#working-meta').textContent = '';
+    $('#board-updated').textContent = '';
+    $('#detail-path').textContent = 'Run detail'; $('#detail-heading').textContent = 'Select a task'; $('#detail-status').textContent = 'UNKNOWN'; $('#detail-status').className = 'run-state state-unknown'; $('#working-title').textContent = 'No active task reported'; }
   function relatedEvents(task) { return state.events.filter(event => !event.task_id || event.task_id === task.id); }
   function renderTimeline(task) { const events = relatedEvents(task); $('#detail-timeline').innerHTML = events.length ? events.map(event => `<li class="timeline-item"><time>${escape(formatDate(event.timestamp ?? event.created_at))}</time><span class="timeline-dot" aria-hidden="true"></span><span>${escape(event.text ?? event.kind ?? 'State changed')}</span><span class="timeline-agent">${escape(event.agent_path ?? event.session_id ?? 'system')}</span></li>`).join('') : '<li class="empty-inline">No timeline events attached to this task.</li>'; }
   function renderEvidence(task) { const evidence = task.evidence.length ? task.evidence : relatedEvents(task).filter(event => event.evidence || event.receipt).map(event => event.evidence ?? event.receipt); $('#detail-evidence').innerHTML = evidence.length ? evidence.map(item => `<div class="detail-card"><strong>${escape(item.name ?? item.kind ?? 'Evidence')}</strong><p>${escape(item.result ?? item.status ?? item.value ?? item.path ?? item)}</p><small>${escape(item.authority ?? item.source ?? 'Authority not recorded')}</small></div>`).join('') : '<p class="empty-inline">No evidence attached. Plotkeeper will not infer success.</p>'; }
   function renderReports(task) { const reports = task.reports.length ? task.reports : state.reports; $('#detail-reports').innerHTML = reports.length ? reports.map(item => `<div class="detail-card"><strong>${escape(item.title ?? item.name ?? item.kind ?? 'Report')}</strong><p>${escape(item.summary ?? item.text ?? item.status ?? item)}</p><small>${escape(item.created_at ?? item.timestamp ?? 'Timestamp unknown')}</small></div>`).join('') : '<p class="empty-inline">No reports attached.</p>'; }
-  function renderAgents(task) { const agents = state.sessions.filter(session => !session.task_id || session.task_id === task.id); $('#detail-agents').innerHTML = agents.length ? agents.map(agent => `<div class="agent-card"><span class="agent-avatar" aria-hidden="true">${escape(text(agent.agent_path ?? agent.session_id, '?').slice(0, 1).toUpperCase())}</span><span><strong>${escape(agent.agent_path ?? 'Agent identity unknown')}</strong><small>${escape(statusLabel(agent.status))} · session ${escape(agent.session_id ?? 'unknown')}</small></span></div>`).join('') : '<p class="empty-inline">No agent identities attached.</p>'; }
+  function renderAgents(task) { const agents = state.sessions; $('#detail-agents').innerHTML = agents.length ? agents.map(agent => `<div class="agent-card"><span class="agent-avatar" aria-hidden="true">${escape(text(agent.agent_path ?? agent.session_id, '?').slice(0, 1).toUpperCase())}</span><span><strong>${escape(agent.agent_path ?? 'Agent identity unknown')}</strong><small>${escape(statusLabel(agent.status))} · session ${escape(agent.session_id ?? 'unknown')}</small></span></div>`).join('') : '<p class="empty-inline">No agent identities attached.</p>'; }
 
   $$('.tab').forEach(tab => tab.addEventListener('click', () => { $$('.tab').forEach(item => { const active = item === tab; item.classList.toggle('is-active', active); item.setAttribute('aria-selected', String(active)); }); $$('.inspector-panel').forEach(panel => panel.classList.toggle('is-visible', panel.dataset.panel === tab.dataset.tab)); }));
   $('#collapse-all').addEventListener('click', () => { $$('.workstream').forEach(section => { section.classList.remove('is-open'); $('.workstream-head', section)?.setAttribute('aria-expanded', 'false'); }); $$('.task-row').forEach(row => { row.classList.remove('is-open'); $('.task-button', row)?.setAttribute('aria-expanded', 'false'); }); });
-  $('#task-filter').addEventListener('input', event => { state.filter = event.target.value.trim().toLowerCase(); renderBoard(state.tasks); if (state.selected) selectTask(state.selected, false); });
+  $('#task-filter').addEventListener('input', event => { state.filter = event.target.value.trim().toLowerCase(); filterTasks(); });
   $('#run-selector').addEventListener('change', event => { if (event.target.value) loadRun(event.target.value); });
   $('#pop-out').addEventListener('click', async () => {
     const button = $('#pop-out'); const original = button.innerHTML; button.disabled = true;
@@ -269,7 +388,7 @@
   $('#run-picker-menu').addEventListener('click', event => { const option = event.target.closest('.run-picker-option'); if (!option) return; setPickerOpen(false); $('#run-selector').value = option.dataset.runId; loadRun(option.dataset.runId); $('#run-picker-button').focus(); });
   $('#run-picker-menu').addEventListener('keydown', event => { const options = $$('.run-picker-option'); const current = options.indexOf(document.activeElement); if (event.key === 'Escape') { event.preventDefault(); setPickerOpen(false); $('#run-picker-button').focus(); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); document.activeElement.click(); return; } if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : event.key === 'ArrowDown' ? Math.min(options.length - 1, current + 1) : Math.max(0, current - 1); options[next]?.focus(); });
   document.addEventListener('click', event => { if (!event.target.closest('.run-combobox')) setPickerOpen(false); });
-  $('#check-in').addEventListener('click', async event => { const button = event.currentTarget; if (!state.run?.id) return; button.disabled = true; button.textContent = 'Sending…'; try { await getJson(`/api/runs/${encodeURIComponent(state.run.id)}/check-in`, { method: 'POST' }); button.classList.add('is-requested'); button.textContent = 'Check-in requested'; } catch (error) { button.disabled = false; button.textContent = 'Request failed'; button.title = error.message; } });
-  $('#reconstruct-plan').addEventListener('click', async event => { const button = event.currentTarget; if (!state.run?.id) return; button.disabled = true; button.textContent = 'Requesting…'; try { const result = await getJson(`/api/runs/${encodeURIComponent(state.run.id)}/reconstruct-plan`, { method: 'POST' }); button.textContent = result.already_requested ? 'Reconstruction already requested' : 'Reconstruction requested'; } catch (error) { button.disabled = false; button.textContent = 'Reconstruction failed'; button.title = error.message; } });
+  $('#check-in').addEventListener('click', async event => { const button = event.currentTarget; const version = selectionVersion; if (!state.run?.id) return; button.disabled = true; button.textContent = 'Sending…'; try { await getJson(`/api/runs/${encodeURIComponent(state.run.id)}/check-in`, { method: 'POST' }); if (version !== selectionVersion) return; button.classList.add('is-requested'); button.textContent = 'Check-in requested'; } catch (error) { if (version !== selectionVersion) return; button.disabled = false; button.textContent = 'Request failed'; button.title = error.message; } });
+  $('#reconstruct-plan').addEventListener('click', async event => { const button = event.currentTarget; const version = selectionVersion; if (!state.run?.id) return; button.disabled = true; button.textContent = 'Requesting…'; try { const result = await getJson(`/api/runs/${encodeURIComponent(state.run.id)}/reconstruct-plan`, { method: 'POST' }); if (version !== selectionVersion) return; button.textContent = result.already_requested ? 'Reconstruction already requested' : 'Reconstruction requested'; } catch (error) { if (version !== selectionVersion) return; button.disabled = false; button.textContent = 'Reconstruction failed'; button.title = error.message; } });
   loadRuns();
 })();

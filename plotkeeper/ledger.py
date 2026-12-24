@@ -8,18 +8,21 @@ import subprocess
 import sys
 import threading
 import uuid
+from itertools import groupby
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import board
 from .models import Run, RunState
 
 
-REVIEW_VALIDATOR_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "integrations" / "codex" / "bundled" / "skills"
-    / "production-goal-review" / "scripts" / "validate_review_receipt.py"
-)
+_PACKAGE = Path(__file__).resolve().parent
+_SKILLS = _PACKAGE / "_validators"
+# Source checkout only. Never search other installations for missing resources.
+if not _SKILLS.exists() and (_PACKAGE.parent / 'pyproject.toml').is_file():
+    _SKILLS = _PACKAGE.parent / "integrations" / "codex" / "bundled" / "skills"
+REVIEW_VALIDATOR_PATH = _SKILLS / "production-goal-review" / "scripts" / "validate_review_receipt.py"
 
 
 def now_iso() -> str:
@@ -35,13 +38,21 @@ class Ledger:
         self._lock = threading.RLock()
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA busy_timeout=3000")
-        self._schema()
+        try:
+            self.db.execute("PRAGMA busy_timeout=3000")
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self._schema()
+        except BaseException:
+            self.db.close()
+            raise
 
     def _schema(self) -> None:
         with self.db:
+            # executescript implicitly commits a pending transaction, so BEGIN
+            # must be inside the script. The connection context commits only
+            # after migration and creation of all uniqueness guards succeed.
             self.db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS watermarks (
                     path TEXT PRIMARY KEY, byte_offset INTEGER NOT NULL
@@ -95,7 +106,59 @@ class Ledger:
                     returncode INTEGER, diagnostic TEXT
                 );
             """)
+            self._recover_interrupted_rename()
             self._migrate_runs_schema()
+            # Cover ordered per-run history as well as narrow kind probes. These
+            # additive indexes are safe on pre-existing ledgers after migration.
+            for statement in (
+                'CREATE INDEX IF NOT EXISTS reports_run_id ON reports(run_id, id)',
+                'CREATE INDEX IF NOT EXISTS reports_run_kind ON reports(run_id, kind)',
+                'CREATE INDEX IF NOT EXISTS children_session ON children(session_id, run_id)',
+                'CREATE INDEX IF NOT EXISTS runs_session ON runs(root_session_id, created_at)',
+                'CREATE INDEX IF NOT EXISTS runs_previous ON runs(predecessor_run_id, created_at)',
+                'CREATE INDEX IF NOT EXISTS tasks_order ON tasks(run_id, ordinal)',
+                'CREATE INDEX IF NOT EXISTS launches_run ON root_launches(run_id)',
+                'CREATE INDEX IF NOT EXISTS launches_status ON root_launches(status, root_key)',
+                'CREATE INDEX IF NOT EXISTS runs_state ON runs(state, created_at)',
+            ):
+                self.db.execute(statement)
+
+    def _check_rebuild_shape(self, table: str, *, replacement: bool = False) -> None:
+        # The copy below understands only these payloads. Never silently strip
+        # extensions, generated values, custom triggers or foreign indexes.
+        required = {'run_id', 'root_session_id', 'state', 'cwd', 'dashboard_url',
+                    'created_at', 'updated_at', 'review_injected_at', 'review_receipt', 'closed_at'}
+        known = required | {'root_key', 'predecessor_run_id'}
+        fields = list(self.db.execute('SELECT name, hidden, pk FROM pragma_table_xinfo(?)', (table,)))
+        columns = {row[0] for row in fields}
+        recognized = {'runs_root_key_unique', 'runs_root_key_idx', 'runs_active_root_unique',
+                      'runs_session', 'runs_previous', 'runs_state'}
+        indexes = {r[0] for r in self.db.execute(
+            "SELECT name FROM pragma_index_list(?) WHERE origin='c'", (table,))}
+        if (not required <= columns <= known or any(r[1] for r in fields)
+                or (not replacement and [r[0] for r in fields if r[2]] != ['run_id'])
+                or (replacement and columns != known) or indexes - recognized
+                or self.db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name=? AND type='trigger'",
+                                   (table,)).fetchone()):
+            raise sqlite3.IntegrityError(f'Unsupported {table} schema; preserve the ledger for manual review.')
+
+    def _recover_interrupted_rename(self) -> None:
+        """Earlier builds could commit the rename before the copy began.
+
+        Bootstrap above creates an empty runs table if the old process died
+        immediately after rename. Never guess between two populated histories.
+        """
+        if not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs_legacy_migration'"
+        ).fetchone():
+            return
+        self._check_rebuild_shape('runs_legacy_migration')
+        self._check_rebuild_shape('runs', replacement=True)
+        if self.db.execute('SELECT 1 FROM runs LIMIT 1').fetchone():
+            raise sqlite3.IntegrityError(
+                'Ambiguous interrupted ledger migration. Preserve both tables and restore a verified backup.')
+        self.db.execute('DROP TABLE runs')
+        self.db.execute('ALTER TABLE runs_legacy_migration RENAME TO runs')
 
     def _migrate_runs_schema(self) -> None:
         """Upgrade pre-successor ledgers without rewriting their payloads.
@@ -107,14 +170,15 @@ class Ledger:
         leaving all dependent tables untouched.
         """
         columns = {str(row[1]) for row in self.db.execute("PRAGMA table_info(runs)")}
-        sql_row = self.db.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='runs'"
-        ).fetchone()
-        table_sql = str(sql_row[0] or "") if sql_row else ""
-        needs_rebuild = "root_session_id TEXT NOT NULL UNIQUE" in table_sql
-        if "root_key" not in columns or "predecessor_run_id" not in columns:
-            needs_rebuild = True
-        if needs_rebuild:
+        # SQLite's index metadata is stable across SQL formatting differences.
+        unique_session = any(
+            [col[0] for col in self.db.execute('SELECT name FROM pragma_index_info(?)', (idx[0],))]
+            == ['root_session_id']
+            for idx in self.db.execute(
+                'SELECT name FROM pragma_index_list(?) WHERE "unique"=1 AND partial=0', ('runs',))
+        )
+        if unique_session or not {'root_key', 'predecessor_run_id'} <= columns:
+            self._check_rebuild_shape('runs')
             old_columns = columns
             # SQLite normally rewrites dependent FOREIGN KEY declarations
             # during ALTER TABLE ... RENAME.  Keep every dependent table
@@ -155,8 +219,13 @@ class Ledger:
         self.db.execute("DROP INDEX IF EXISTS runs_root_key_unique")
         self.db.execute("UPDATE runs SET root_key=root_session_id WHERE root_key IS NULL OR root_key='' ")
         self.db.execute("CREATE INDEX IF NOT EXISTS runs_root_key_idx ON runs(root_key)")
-        self.db.execute("DROP INDEX IF EXISTS runs_active_root_unique")
-        self.db.execute("CREATE UNIQUE INDEX runs_active_root_unique ON runs(root_key) WHERE state != 'CLOSED'")
+        expected = "CREATE UNIQUE INDEX runs_active_root_unique ON runs(root_key) WHERE state != 'CLOSED'"
+        existing = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='runs_active_root_unique'"
+        ).fetchone()
+        if not existing or existing[0] != expected:
+            self.db.execute("DROP INDEX IF EXISTS runs_active_root_unique")
+            self.db.execute(expected)
 
     def get_meta(self, key: str) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -259,11 +328,73 @@ class Ledger:
         return self._row(row) if row else None
 
     def list_runs(self, active_only: bool = False) -> list[Run]:
-        query = "SELECT * FROM runs"
-        if active_only:
-            query += " WHERE state != 'CLOSED'"
-        query += " ORDER BY created_at DESC"
-        return [self._row(row) for row in self.db.execute(query)]
+        return [run for run, _ in self._read_runs(active_only, dashboard=False)]
+
+    def dashboard_runs(self) -> list[tuple[Run, dict[str, Any]]]:
+        return self._read_runs(True, dashboard=True)
+
+    def _read_runs(self, active_only: bool, *, dashboard: bool) -> list[tuple[Run, dict[str, Any]]]:
+        # One statement, one snapshot. Avoid a query per child/successor and
+        # keep compatibility with SQLite builds without the JSON extension.
+        where = "WHERE r.state != 'CLOSED'" if active_only else ""
+        fields, joins = '', ''
+        if dashboard:
+            fields = """l.kind, l.status, l.started_at, l.updated_at AS launch_updated, l.returncode, l.diagnostic,
+                EXISTS(SELECT 1 FROM reports WHERE run_id=r.run_id AND kind='check-in-request') requested,
+                EXISTS(SELECT 1 FROM reports WHERE run_id=r.run_id AND kind='check-in-acknowledged') acknowledged,
+                EXISTS(SELECT 1 FROM tasks WHERE run_id=r.run_id) has_tasks,"""
+            joins = 'LEFT JOIN root_launches l ON l.root_key=r.root_key AND l.run_id=r.run_id'
+        query = f"""SELECT r.*, c.session_id AS child, {fields}
+                     (SELECT run_id FROM runs WHERE predecessor_run_id=r.run_id
+                        ORDER BY created_at, rowid LIMIT 1) AS successor
+                     FROM runs r LEFT JOIN children c ON c.run_id=r.run_id {joins}
+                     {where} ORDER BY r.created_at DESC, r.rowid, c.session_id"""
+        with self._lock:
+            rows = self.db.execute(query)
+            result = []
+            for _, group in groupby(rows, key=lambda r: r['run_id']):
+                first = next(group)
+                children = () if first['child'] is None else (first['child'], *(r['child'] for r in group))
+                extra = {}
+                if dashboard:
+                    launch = None
+                    if first['kind']:
+                        launch = {k: first[k] for k in ('kind', 'status', 'started_at', 'returncode', 'diagnostic')}
+                        launch['updated_at'] = first['launch_updated']
+                    extra = dict(launch=launch, requested=first['requested'], acknowledged=first['acknowledged'],
+                                 has_tasks=first['has_tasks'])
+                result.append((self._materialize(first, children, first['successor']), extra))
+            return result
+
+    def watch_candidates(self) -> list[tuple[str, str]]:
+        """Advisory work list only. claim_launch still rechecks inside its CAS.
+
+        Reconcile in-flight launches even when a successor owns the root.
+        Never spin on failures that require human retry or identity proof.
+        """
+        with self._lock:
+            rows = self.db.execute("""
+                SELECT r.run_id, r.state, r.created_at FROM runs r
+                JOIN root_launches l ON l.root_key=r.root_key
+                WHERE l.status IN ('STARTING','RUNNING') AND r.state != 'CLOSED'
+                UNION ALL
+                SELECT r.run_id, r.state, r.created_at FROM runs r
+                WHERE r.state='REVIEW_REQUIRED' AND NOT EXISTS (
+                    SELECT 1 FROM root_launches l WHERE l.root_key=r.root_key AND (
+                        l.status IN ('STARTING','RUNNING') OR
+                        (l.status='FAILED' AND (l.run_id=r.run_id OR l.diagnostic='launch_identity_unknown'))
+                    )
+                ) ORDER BY created_at DESC
+            """)
+            return [(row[0], row[1]) for row in rows]
+
+    def board_snapshot(self, run_id: str, view: str) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            return board.snapshot(self.db, run_id, view)
+
+    def has_tasks(self, run_id: str) -> bool:
+        with self._lock:
+            return self.db.execute('SELECT 1 FROM tasks WHERE run_id=? LIMIT 1', (run_id,)).fetchone() is not None
 
     def attach_child(self, run_id: str, session_id: str) -> None:
         with self._lock, self.db:
@@ -288,37 +419,44 @@ class Ledger:
     def has_report_kind(self, run_id: str, kind: str) -> bool:
         return self.db.execute("SELECT 1 FROM reports WHERE run_id=? AND kind=? LIMIT 1", (run_id, kind)).fetchone() is not None
 
-    def replace_tasks(self, run_id: str, tasks: list[dict[str, Any]]) -> None:
+    def replace_tasks(self, run_id: str, tasks: list[dict[str, Any]], *, contract=None) -> bool:
         with self._lock, self.db:
             state = self.db.execute("SELECT state FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if not state or state[0] == RunState.CLOSED.value:
-                return
+                return False
             self.db.execute("DELETE FROM tasks WHERE run_id=?", (run_id,))
             for i, task in enumerate(tasks):
                 self.db.execute("INSERT INTO tasks(run_id,task_id,title,status,owner,parent_task_id,workstream,source,ordinal) VALUES(?,?,?,?,?,?,?,?,?)",
                     (run_id, task["task_id"], task["title"], task.get("status", "pending"), task.get("owner"), task.get("parent_task_id"), task.get("workstream"), task.get("source"), i))
             self.db.execute("UPDATE runs SET updated_at=? WHERE run_id=?", (now_iso(), run_id))
 
+            if contract:
+                self._write_contract(run_id, *contract)
+            return True
+
     def tasks(self, run_id: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self.db.execute("SELECT * FROM tasks WHERE run_id=? ORDER BY ordinal", (run_id,))]
 
     def set_goal_contract(self, run_id: str, path: str, payload: dict[str, Any]) -> None:
-        baseline = payload.get("baseline") if isinstance(payload.get("baseline"), dict) else {}
         with self._lock, self.db:
             state = self.db.execute("SELECT state FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if not state or state[0] == RunState.CLOSED.value:
                 return
-            self.db.execute(
-                """INSERT INTO goal_contracts(run_id,contract_id,path,status,user_goal,contract_hash,baseline_sha,payload,synced_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(run_id) DO UPDATE SET contract_id=excluded.contract_id,path=excluded.path,
-                   status=excluded.status,user_goal=excluded.user_goal,contract_hash=excluded.contract_hash,
-                   baseline_sha=excluded.baseline_sha,payload=excluded.payload,synced_at=excluded.synced_at""",
-                (run_id, str(payload.get("id", "unknown")), path, str(payload.get("status", "unknown")),
-                 str(payload.get("user_goal", "Goal not recorded")), payload.get("contract_hash"),
-                 baseline.get("sha"), json.dumps(payload, sort_keys=True), now_iso()),
-            )
+            self._write_contract(run_id, path, payload)
             self.db.execute("UPDATE runs SET updated_at=? WHERE run_id=?", (now_iso(), run_id))
+
+    def _write_contract(self, run_id: str, path: str, payload: dict[str, Any]) -> None:
+        baseline = payload.get("baseline") if isinstance(payload.get("baseline"), dict) else {}
+        self.db.execute(
+            """INSERT INTO goal_contracts(run_id,contract_id,path,status,user_goal,contract_hash,baseline_sha,payload,synced_at)
+               VALUES(?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(run_id) DO UPDATE SET contract_id=excluded.contract_id,path=excluded.path,
+               status=excluded.status,user_goal=excluded.user_goal,contract_hash=excluded.contract_hash,
+               baseline_sha=excluded.baseline_sha,payload=excluded.payload,synced_at=excluded.synced_at""",
+            (run_id, str(payload.get("id", "unknown")), path, str(payload.get("status", "unknown")),
+             str(payload.get("user_goal", "Goal not recorded")), payload.get("contract_hash"),
+             baseline.get("sha"), json.dumps(payload, sort_keys=True), now_iso()),
+        )
 
     def goal_contract(self, run_id: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM goal_contracts WHERE run_id=?", (run_id,)).fetchone()
@@ -563,7 +701,11 @@ class Ledger:
             "SELECT run_id FROM runs WHERE predecessor_run_id=? ORDER BY created_at LIMIT 1",
             (row["run_id"],),
         ).fetchone()
-        return Run(row["run_id"], row["root_session_id"], RunState(row["state"]), row["cwd"], row["dashboard_url"], row["created_at"], row["updated_at"], row["review_injected_at"], json.loads(row["review_receipt"]) if row["review_receipt"] else None, row["closed_at"], children, row["root_key"], row["predecessor_run_id"], successor[0] if successor else None)
+        return self._materialize(row, children, successor[0] if successor else None)
+
+    @staticmethod
+    def _materialize(row: sqlite3.Row, children: tuple[str, ...], successor_id: str | None) -> Run:
+        return Run(row["run_id"], row["root_session_id"], RunState(row["state"]), row["cwd"], row["dashboard_url"], row["created_at"], row["updated_at"], row["review_injected_at"], json.loads(row["review_receipt"]) if row["review_receipt"] else None, row["closed_at"], children, row["root_key"], row["predecessor_run_id"], successor_id)
 
     def close_db(self) -> None:
         self.db.close()

@@ -15,7 +15,6 @@ import sys
 from typing import Any, Callable
 
 
-LAZY_MCP_ROOT = Path("Z:/codexlp-lazy-mcp")
 SCOPED_SERVERS = ("playwright", "MCP_DOCKER")
 
 
@@ -59,11 +58,11 @@ def scoped_review_args(args: list[str], *, lazy_root: Path | None = None) -> lis
     if len(args) < 2 or args[1] != "exec":
         raise ValueError("Scoped reviewer requires a fresh Codex exec command")
     configured = os.environ.get("PLOTKEEPER_LAZY_MCP_ROOT")
-    root = Path(lazy_root or configured or LAZY_MCP_ROOT)
-    # Public installs need not have this workstation's optional LocalTools
-    # proxy. An explicitly configured proxy must still pass the pinned check.
-    if lazy_root is None and not configured and not root.exists():
+    if lazy_root is None and not configured:
         return list(args)
+    root = Path(lazy_root or configured)
+    if not root.is_absolute():
+        raise ReviewToolsUnavailable('Configured tool directory must be an absolute path.')
     _verify_runtime(root)
     overrides: list[str] = []
     for server in SCOPED_SERVERS:

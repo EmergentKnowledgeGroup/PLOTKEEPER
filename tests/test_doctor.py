@@ -25,6 +25,7 @@ class DoctorTests(unittest.TestCase):
             (base / 'plotkeeper' / 'old.py').write_text('old', encoding='utf-8')
             result = doctor.diagnose(base)
             self.assertFalse(result['ok'])
+            self.assertIn('source_validator_missing', result['issues'])
             self.assertIn('package_content_mismatch', result['issues'])
             self.assertIn('old.py', result['different_files'])
             self.assertIn('review_runner.py', result['different_files'])

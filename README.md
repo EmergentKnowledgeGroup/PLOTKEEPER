@@ -6,6 +6,17 @@
 
 **Already have a run ledger?** [Board Link](board_link/README.md) is an optional standalone Windows viewer with expiring, read-only project sharing. No dashboard restart or Workbench installation required.
 
+## Choose a starting point
+
+| Goal | Start here | Requirements |
+|---|---|---|
+| Read one checklist offline | [Plotkeeper.html](Plotkeeper.html) | Browser only |
+| Follow saved changes to local files | [Plotkeeper.cmd](Plotkeeper.cmd) or `py -3 -m plotkeeper.cli view plan.md` | Extracted source, Python 3.11+ |
+| Inspect an existing ledger or share a limited view | [Board Link](board_link/README.md) | Windows, Python with Tk |
+| Track a live run | [Install the dashboard](docs/INSTALLATION.md) | Windows and a supported local installation |
+
+See [0.1.14 changes](CHANGELOG.md), [release and rollback](docs/RELEASE.md) and [Workbench pairing](docs/WORKBENCH.md). A source checkout is not a signed release. Do not point test builds at your only ledger.
+
 ### Try it without installing anything
 
 1. Download [Plotkeeper.html](Plotkeeper.html) using **Download raw file** on GitHub. Open the saved file in a modern browser.

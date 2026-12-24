@@ -38,6 +38,8 @@ class PlotkeeperService:
             self.ledger.set_meta("activation_at", self._now())
             self.scanner.initialize()
         self._events: list[dict[str, Any]] = []
+        self.viewer = None
+        self._poll_lock = threading.Lock()
         self._event_lock = threading.Lock()
         self._repair_lock = threading.Lock()
         self._repair_inflight: set[str] = set()
@@ -49,6 +51,11 @@ class PlotkeeperService:
         return now_iso()
 
     def poll_once(self) -> list[dict[str, Any]]:
+        # Manual refresh and the watcher must never consume the same byte range.
+        with self._poll_lock:
+            return self._poll_once()
+
+    def _poll_once(self) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
         for obs in self.scanner.scan():
             self._session_identity[obs.session_id] = {
@@ -141,18 +148,19 @@ class PlotkeeperService:
         return bool(metadata and str(metadata.get("thread_source") or "").strip().lower() == "subagent")
 
     def _active_session_ids(self, run) -> list[str]:
-        active: list[str] = []
+        return list(self._active_sessions(run))
+
+    def _active_sessions(self, run):
         for session_id in self._session_ids(run):
             metadata = self.thread_catalog.metadata(session_id)
             # Nested native subagents are implementation details of their
             # owning task, not separate user-facing run surfaces.
             if (metadata is not None and not self._is_subagent(metadata) and
                     not metadata.get("agent_path") and self.thread_catalog.is_active(session_id)):
-                active.append(session_id)
-        return active
+                yield session_id
 
     def _identity(self, run, session_id: str | None = None) -> dict[str, Any]:
-        bound_session_id = session_id or next(iter(self._active_session_ids(run)), run.root_session_id)
+        bound_session_id = session_id or next(self._active_sessions(run), run.root_session_id)
         identity = dict(self._session_identity.get(bound_session_id, {}))
         catalog = self.thread_catalog.metadata(bound_session_id)
         if catalog:
@@ -164,31 +172,47 @@ class PlotkeeperService:
         return identity
 
     def _dashboard_url(self, run, session_id: str | None = None) -> str:
-        bound_session_id = session_id or next(iter(self._active_session_ids(run)), run.root_session_id)
+        bound_session_id = session_id or next(self._active_sessions(run), run.root_session_id)
         return f"{run.dashboard_url.rstrip('/')}/?run_id={quote(run.run_id)}&session_id={quote(bound_session_id)}"
 
-    def _run_payload(self, run, session_id: str | None = None) -> dict[str, Any]:
-        bound_session_id = session_id or next(iter(self._active_session_ids(run)), run.root_session_id)
+    def dashboard_inventory(self) -> list[dict[str, Any]]:
+        # Finish reading the ledger before doing filesystem I/O. Bind to the
+        # same active session we validated, not a second liveness scan.
+        result = []
+        for run, summary in self.ledger.dashboard_runs():
+            if self.ledger.valid_root_session_id(run.root_session_id):
+                session = next(self._active_sessions(run), None)
+                if session:
+                    result.append(self._run_payload(run, session, summary=summary))
+        return result
+
+    def _run_payload(self, run, session_id: str | None = None, *, summary=None) -> dict[str, Any]:
+        bound_session_id = session_id or next(self._active_sessions(run), run.root_session_id)
         payload = run.to_dict(self._identity(run, bound_session_id))
         payload["bound_session_id"] = bound_session_id
         payload["dashboard_url"] = self._dashboard_url(run, bound_session_id)
-        launch = self.ledger.launch(run.run_id)
+        if summary is None:
+            requested = self.ledger.has_report_kind(run.run_id, "check-in-request")
+            summary = dict(launch=self.ledger.launch(run.run_id), requested=requested,
+                           acknowledged=requested and self.ledger.has_report_kind(run.run_id, "check-in-acknowledged"),
+                           has_tasks=self.ledger.has_tasks(run.run_id))
+        launch = summary['launch']
         if launch:
             payload['review_launch'] = {key: launch[key] for key in
                 ('kind', 'status', 'started_at', 'updated_at', 'returncode', 'diagnostic')}
             payload['review_launch']['retry_available'] = (
                 launch['kind'] == 'review' and launch['status'] == 'FAILED'
                 and launch['diagnostic'] != 'launch_identity_unknown')
-        if self.ledger.has_report_kind(run.run_id, "check-in-request"):
+        if summary['requested']:
             payload["check_in"] = {
-                "status": "acknowledged" if self.ledger.has_report_kind(run.run_id, "check-in-acknowledged") else "pending",
+                "status": "acknowledged" if summary["acknowledged"] else "pending",
                 "instruction": "Human requested: complete only the current bounded objective, report status/evidence, check in with the human and end the turn. Do not begin another task. Acknowledge through report kind check-in-acknowledged.",
                 "delivery": "queued for the existing owner; no background root writer or guaranteed wakeup",
             }
         catalog = self.thread_catalog.metadata(bound_session_id)
         if catalog and catalog.get("thread_source"):
             payload["thread_source"] = str(catalog["thread_source"])
-        if not self.ledger.tasks(run.run_id):
+        if not summary['has_tasks']:
             payload["current_task_id"] = "THREAD"
         return payload
 
@@ -495,23 +519,18 @@ class PlotkeeperService:
         if not run or run.state == RunState.CLOSED:
             return {"ok": False, "error": "run_closed_or_missing"}
         tasks: list[dict[str, Any]] = []
-        ordinal = 0
-        checkbox = re.compile(r"^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$")
-        numbered = re.compile(r"^\s*(?:Task\s+)?(\d+)[.):]\s+(.+?)\s*$", re.I)
+        from .checklist import parse
         for raw_path in paths:
             path = Path(raw_path)
-            if not path.is_file():
-                continue
-            workstream = path.stem.replace("_", " ").title()
-            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                match = checkbox.match(line) or numbered.match(line)
-                if not match:
-                    continue
-                ordinal += 1
-                done = checkbox.match(line)
-                title = match.group(2).strip()
-                tasks.append({"task_id": f"T{ordinal:03d}", "title": title, "status": "completed" if done and match.group(1).strip() else "pending", "owner": "unassigned", "workstream": workstream, "source": str(path)})
-        self.ledger.replace_tasks(run_id, tasks)
+            try:
+                items = parse(path.read_text(encoding='utf-8-sig'), path, len(tasks))
+            except (OSError, UnicodeError):
+                return {'ok': False, 'error': 'checklist_unreadable'}
+            if not items:
+                return {'ok': False, 'error': 'checklist_empty'}
+            tasks.extend(items)
+        if not tasks:
+            return {'ok': False, 'error': 'checklist_empty'}
         contract = None
         if contract_path:
             path = Path(contract_path)
@@ -523,7 +542,10 @@ class PlotkeeperService:
                 return {"ok": False, "error": "contract_invalid_json", "detail": str(exc)}
             if not isinstance(payload, dict) or not payload.get("id") or not payload.get("user_goal"):
                 return {"ok": False, "error": "contract_missing_required_fields"}
-            self.ledger.set_goal_contract(run_id, str(path.resolve()), payload)
+            contract = (str(path.resolve()), payload)
+        if not self.ledger.replace_tasks(run_id, tasks, contract=contract):
+            return {'ok': False, 'error': 'run_closed_or_missing'}
+        if contract:
             contract = self.ledger.goal_contract(run_id)
         return {"ok": True, "count": len(tasks), "contract": contract}
 
@@ -543,7 +565,7 @@ class PlotkeeperService:
             run = self.ledger.get(run_id)
             if not run or run.state == RunState.CLOSED:
                 return {"ok": False, "error": "run_closed_or_missing"}
-            if self.ledger.tasks(run_id):
+            if self.ledger.has_tasks(run_id):
                 return {"ok": False, "error": "plan_already_synced"}
             if self.ledger.has_report_kind(run_id, "plan-repair-injected"):
                 return {"ok": True, "already_requested": True}
@@ -669,17 +691,30 @@ class PlotkeeperService:
         with self._event_lock:
             return len(self._events), self._events[index:]
 
-    def serve(self, host: str = "127.0.0.1", port: int = 47831) -> ThreadingHTTPServer:
+    def serve(self, host: str = "127.0.0.1", port: int = 47831, *,
+              workbench_view: str = "off", read_only: bool = False) -> ThreadingHTTPServer:
+        if self.viewer and (host != '127.0.0.1' or not read_only or workbench_view != 'off'):
+            raise ValueError('Checklist viewer requires private read-only mode')
+        if workbench_view not in ("off", "counts", "tasks"):
+            raise ValueError("unknown board projection")
+        if workbench_view != "off" and host != "127.0.0.1":
+            raise ValueError("Workbench projection requires IPv4 loopback")
         service = self
         web_root = Path(__file__).resolve().parent / "web"
 
         class Handler(BaseHTTPRequestHandler):
+            def end_headers(self):
+                self.send_header('Referrer-Policy', 'no-referrer')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                super().end_headers()
+
             def _json(self, body: Any, status: int = 200) -> None:
                 raw = json.dumps(body, sort_keys=True).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -702,21 +737,39 @@ class PlotkeeperService:
 
             def _body(self) -> dict[str, Any]:
                 n = int(self.headers.get("Content-Length", "0"))
-                try:
-                    return json.loads(self.rfile.read(n) or b"{}")
-                except ValueError:
-                    return {}
+                if n < 0 or n > 2 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
+                    raise ValueError('unsupported request body')
+                raw = self.rfile.read(n)
+                if len(raw) != n:
+                    raise ValueError('incomplete body')
+                result = json.loads(raw) if n else {}
+                if not isinstance(result, dict):
+                    raise ValueError('expected object')
+                return result
 
             def do_GET(self) -> None:
                 try:
                     self._do_GET()
                 except (BrokenPipeError, ConnectionResetError):
                     return
-                except Exception as exc:
-                    self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+                except Exception:
+                    self._error(HTTPStatus.INTERNAL_SERVER_ERROR, 'request failed')
 
             def _do_GET(self) -> None:
                 parsed = urlparse(self.path)
+                if service.viewer:
+                    import secrets
+                    if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
+                        self._json({'error': 'bad_host'}, 403)
+                        return
+                    if parsed.path.startswith('/api/'):
+                        key = self.headers.get('X-Plotkeeper-Viewer', '')
+                        if not key.isascii() or not secrets.compare_digest(key, service.viewer.key):
+                            self._json({'error': 'private_view'}, 403)
+                            return
+                        from .viewer import viewer_payload
+                        self._json(*viewer_payload(service.viewer, service, parsed.path))
+                        return
                 if parsed.path == "/health":
                     self._json({"ok": True, "service": "plotkeeper"})
                 elif parsed.path == "/favicon.ico":
@@ -727,6 +780,9 @@ class PlotkeeperService:
                         self._error(HTTPStatus.NOT_FOUND, "dashboard asset is unavailable")
                         return
                     raw = target.read_bytes()
+                    if read_only and target.name == 'index.html':
+                        mode = b'checklist' if service.viewer else b'demo'
+                        raw = raw.replace(b'<body>', b'<body data-mode="' + mode + b'">', 1)
                     content_type = "text/html; charset=utf-8" if target.suffix == ".html" else ("text/css; charset=utf-8" if target.suffix == ".css" else "text/javascript; charset=utf-8")
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", content_type)
@@ -734,11 +790,27 @@ class PlotkeeperService:
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+                elif parsed.path.startswith("/api/board/"):
+                    match = re.fullmatch(r"/api/board/([0-9a-f]{32})", self.path)
+                    if not match or workbench_view == "off":
+                        self._json({"error": "not_found"}, 404)
+                    elif (self.headers.get("Origin") is not None or
+                          self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}" or
+                          self.headers.get("X-Plotkeeper-View") != "1"):
+                        self._json({"error": "native_only"}, 403)
+                    elif self.headers.get('X-Plotkeeper-Fields', 'counts') not in ('counts', 'tasks'):
+                        self._json({'error': 'bad_view'}, 400)
+                    else:
+                        # Service policy is a ceiling, not a request to share titles.
+                        fields = self.headers.get('X-Plotkeeper-Fields', 'counts')
+                        view = fields if workbench_view == 'tasks' else 'counts'
+                        status, payload = service.ledger.board_snapshot(match[1], view)
+                        self._json(payload, status)
                 elif parsed.path == "/api/runs":
                     # Interactive inventory is intentionally active-only. The
                     # ledger remains the source of historical detail, but
                     # closed/legacy rows never enter the chooser.
-                    self._json([service._run_payload(r) for r in service._interactive_runs()])
+                    self._json(service.dashboard_inventory())
                 elif parsed.path == "/api/current":
                     query = parse_qs(parsed.query)
                     result = service.current(
@@ -779,12 +851,28 @@ class PlotkeeperService:
                     self._do_POST()
                 except (BrokenPipeError, ConnectionResetError):
                     return
-                except Exception as exc:
-                    self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+                except Exception:
+                    self._error(HTTPStatus.INTERNAL_SERVER_ERROR, 'request failed')
 
             def _do_POST(self) -> None:
+                if read_only:
+                    self._json({'error': 'read_only'}, 405)
+                    return
                 parsed = urlparse(self.path)
-                body = self._body()
+                # Cross-origin pages may submit forms even without CORS access.
+                origin = self.headers.get('Origin')
+                expected = f'127.0.0.1:{self.server.server_port}'
+                if origin is not None and (origin != 'http://' + expected or self.headers.get('Host') != expected):
+                    self._json({'error': 'untrusted_origin'}, 403)
+                    return
+                if parsed.path.startswith('/api/board/'):
+                    self._json({'error': 'read_only'}, 405)
+                    return
+                try:
+                    body = self._body()
+                except (ValueError, TypeError):
+                    self._json({'error': 'invalid_body'}, 400)
+                    return
                 if parsed.path == "/api/open-browser":
                     host = self.headers.get("Host", "")
                     origin = self.headers.get("Origin")
@@ -832,15 +920,14 @@ class PlotkeeperService:
         while not self._stop.wait(interval):
             try:
                 self.poll_once()
-                for run in self.ledger.list_runs(active_only=True):
-                    self._reconcile_launch(run.run_id)
-                    # Check-ins remain visible in current/run context for the
-                    # existing owner. The watcher neither writes the root nor
-                    # repeatedly adds delivery/queue reports.
-                    if run.state == RunState.REVIEW_REQUIRED:
-                        result = self.inject_review(run.run_id)
+                for run_id, state in self.ledger.watch_candidates():
+                    if state == RunState.REVIEW_REQUIRED:
+                        # inject_review reconciles first and rechecks the root lock.
+                        result = self.inject_review(run_id)
                         if result.get("ok"):
-                            self._append_events([{"type": "review_injected", "run_id": run.run_id}])
+                            self._append_events([{"type": "review_injected", "run_id": run_id}])
+                    else:
+                        self._reconcile_launch(run_id)
             except Exception as exc:
                 self._append_events([{"type": "watch_error", "detail": str(exc)}])
 

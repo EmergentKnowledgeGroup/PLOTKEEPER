@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.14 — consolidation candidate
+
+- Add the offline Markdown checklist, a local file watcher, and a paged, read-only Board Link companion. See [Workbench compatibility](docs/WORKBENCH.md).
+- Preserve the 0.1.13 installer and resource fixes. Include both receipt validators in the wheel and report missing validator sources during diagnosis.
+- Serialize manual and background polling, distinguish a timestamp touch from a same-size rewrite, and avoid rescanning idle sessions.
+- Commit checklist and contract updates together. Migrate legacy ledgers atomically; stop rather than choose between two populated histories.
+- Keep dashboard selection stable across out-of-order replies; filter long task lists and navigate parent/child tasks.
+- Keep optional review transports opt-in. Opening a checklist does not launch reviewers or require a Workbench installation.
+
 ## 0.1.13
 
 - Stat-cache quiet transcripts and the title index; stream changed complete JSONL

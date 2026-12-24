@@ -69,3 +69,18 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 47.99rem) { .popout-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }.popout-button { min-width: 2.75rem; padding-inline: .65rem; } }
 @media (max-width: 47.99rem) { .goal-row, .working-strip, .board-toolbar, .board-meta { align-items: flex-start; flex-direction: column; }.working-strip .button { width: 100%; }.toolbar-actions { width: 100%; }.toolbar-actions .button { flex: 1; }.search-wrap, .search-wrap input { width: 100%; }.column-head { grid-template-columns: 3.1rem minmax(9rem, 1fr) 5.5rem 1rem; }.column-head span:nth-child(3), .column-head span:nth-child(4), .column-head span:nth-child(5) { display: none; }.task-button { grid-template-columns: 3.1rem minmax(0, 1fr) 5.5rem 1rem; }.task-owner, .mini-progress { display: none; }.subtasks { padding-left: 4.1rem; }.subtask { grid-template-columns: minmax(0, 1fr) 5rem; }.subtask small:first-of-type { display: none; }.summary-grid { grid-template-columns: 1fr; }.timeline-item { grid-template-columns: 5rem .7rem minmax(0, 1fr); }.timeline-agent { grid-column: 3; }.footer { align-items: flex-start; flex-direction: column; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; } }
+
+.live-tools { display:flex; gap:.85rem; align-items:center; flex-wrap:wrap; padding-top:.5rem; font-size:.75rem; color:var(--muted); }
+.live-tools label { display:flex; align-items:center; gap:.35rem; min-height:2rem; cursor:pointer; }
+.live-tools input { accent-color:var(--accent); }
+.live-tools .warning { color:var(--amber); }
+body[data-mode] :is(#check-in,#pop-out,#retry-review,#reconstruct-plan), body[data-mode="checklist"] #goal-contract { display:none !important; }
+body:not([data-mode="checklist"]) .local-filter,
+body[data-mode="checklist"] :is(.run-picker,.inspector .tabs,.task-owner,.column-head) { display:none; }
+body[data-mode="checklist"] .task-button { grid-template-columns: 4rem minmax(0,1fr) auto 4rem 1rem; }
+body[data-mode="checklist"] :is(.task-title,#run-goal,#working-title,#detail-heading) { overflow-wrap:anywhere; }
+@media (max-width: 680px) {
+  body[data-mode="checklist"] .task-button { grid-template-columns: auto minmax(0,1fr) auto; }
+  body[data-mode="checklist"] .task-button :is(.task-title,.task-status,.task-id) { grid-area:auto; }
+  body[data-mode="checklist"] .task-button :is(.mini-progress,.chevron) { display:none; }
+}

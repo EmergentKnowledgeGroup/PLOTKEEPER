@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import threading
 import webbrowser
 from pathlib import Path
 
@@ -13,13 +11,15 @@ from plotkeeper.service import PlotkeeperService
 
 
 def build_demo(runtime: Path, port: int) -> tuple[PlotkeeperService, str]:
-    if runtime.exists():
-        shutil.rmtree(runtime)
+    # Demo paths must be fresh; never erase an existing user directory.
+    runtime.mkdir(parents=True, exist_ok=False)
     sessions = runtime / "sessions"
     sessions.mkdir(parents=True)
     service = PlotkeeperService(
         ledger_path=runtime / "plotkeeper.sqlite3",
         sessions_root=sessions,
+        codex_state_path=runtime / 'fixture-state.sqlite',
+        session_index_path=runtime / 'fixture-index.jsonl',
         dashboard_url=f"http://127.0.0.1:{port}",
     )
     project_root = Path(__file__).resolve().parents[1]
@@ -59,18 +59,19 @@ def main() -> int:
     parser.add_argument("--runtime", type=Path, default=Path("examples/.demo-runtime"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=47832)
+    parser.add_argument("--workbench-view", choices=('off','counts','tasks'), default='off')
     parser.add_argument("--serve", action="store_true", help="Keep the populated dashboard running.")
     parser.add_argument("--open", action="store_true", help="Open the dashboard in the default browser.")
     args = parser.parse_args()
+    if args.host != '127.0.0.1' or args.runtime.exists():
+        parser.error('Use 127.0.0.1 and a new --runtime directory. Existing files will not be removed.')
     service, run_id = build_demo(args.runtime.resolve(), args.port)
-    url = f"http://{args.host}:{args.port}/"
+    url = f"http://{args.host}:{args.port}/?run_id={run_id}"
     print(json.dumps({"ok": True, "run_id": run_id, "dashboard": url, "runtime": str(args.runtime.resolve())}, indent=2))
     if not args.serve:
         service.close_db()
         return 0
-    server = service.serve(args.host, args.port)
-    watcher = threading.Thread(target=service.watch_forever, daemon=True)
-    watcher.start()
+    server = service.serve(args.host, args.port, workbench_view=args.workbench_view, read_only=True)
     if args.open:
         webbrowser.open(url)
     print(f"Demo dashboard listening on {url}. Press Ctrl+C to stop.")

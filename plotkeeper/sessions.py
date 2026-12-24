@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from .activity import active_at_end
 from .models import SessionObservation
 
 SPEC_RE = re.compile(r"(?:\$specswarm\b|\brun\s+specswarm\b)", re.IGNORECASE)
@@ -143,6 +144,8 @@ def parse_session(path: str | os.PathLike[str], data: Iterable[str], *, delta_on
             obj = json.loads(raw)
         except (ValueError, TypeError):
             continue
+        if not isinstance(obj, dict):
+            continue
         msid, mparent, mcwd, mcanonical = _meta(obj)
         if msid:
             sid = msid
@@ -219,6 +222,8 @@ class _ScanState:
     signature: tuple[int, int, int, int, int]
     offset: int
     head_digest: bytes | None = None
+    observed_start: int = 0
+    observed_digest: Any = None
 
 
 class SessionScanner:
@@ -257,7 +262,7 @@ class SessionScanner:
                 offset = previous.offset if previous else int(self._get(key) or 0)
                 previous_offset = offset
                 if previous and (signature[:2] != previous.signature[:2] or
-                                 size <= previous.signature[2]):
+                                 size < previous.signature[2]):
                     offset = 0
                 if size < offset:
                     offset = 0  # truncated/rotated file; process current contents
@@ -269,11 +274,28 @@ class SessionScanner:
                     metadata = {}
                     try:
                         obj = json.loads(head.decode("utf-8", "ignore"))
-                        p = _payload(obj)
-                        metadata = p
+                        metadata = _payload(obj) if isinstance(obj, dict) else {}
                     except (ValueError, UnicodeError):
                         pass
-                    handle.seek(offset if offset > 0 else 0)
+                    # A timestamp-only touch must not replay the ledger. Compare the
+                    # already-consumed bytes only on same-length changes; normal
+                    # appends keep streaming from the previous watermark.
+                    if (previous and offset and size == previous.signature[2]
+                            and previous.observed_digest is not None):
+                        check = hashlib.sha256()
+                        handle.seek(previous.observed_start)
+                        while handle.tell() < offset:
+                            block = handle.read(min(65536, offset - handle.tell()))
+                            if not block:
+                                raise OSError('Transcript changed during comparison')
+                            check.update(block)
+                        if check.digest() != previous.observed_digest.digest():
+                            offset = previous.observed_start
+                    if previous and previous.observed_digest is not None and offset == previous.offset:
+                        start, observed = previous.observed_start, previous.observed_digest.copy()
+                    else:
+                        start, observed = offset, hashlib.sha256()
+                    handle.seek(offset)
                     consumed_offset = offset
 
                     def complete_lines():
@@ -281,13 +303,14 @@ class SessionScanner:
                         while raw := handle.readline():
                             if not raw.endswith(b"\n"):
                                 break
+                            observed.update(raw)
                             consumed_offset = handle.tell()
                             yield raw.decode("utf-8", "ignore")
 
                     obs = parse_session(path, complete_lines(), delta_only=offset > 0, metadata=metadata)
                 if consumed_offset != previous_offset:
                     self._set(key, consumed_offset)
-                self._files[key] = _ScanState(signature, consumed_offset, head_digest)
+                self._files[key] = _ScanState(signature, consumed_offset, head_digest, start, observed)
                 if obs:
                     found.append(obs)
             except (OSError, UnicodeError):
@@ -312,7 +335,7 @@ class ThreadCatalog:
         self.sessions_root = Path(sessions_root) if sessions_root is not None else Path.home() / ".codex" / "sessions"
         self.session_index_path = Path(session_index_path) if session_index_path is not None else Path.home() / ".codex" / "session_index.jsonl"
         self._metadata_cache: dict[str, dict[str, Any] | None] = {}
-        self._active_cache: dict[str, tuple[int, bool]] = {}
+        self._active_cache: dict[str, tuple[Path, tuple[int, ...], bool]] = {}
         self._title_cache: tuple[tuple[int, int, int, int, int], dict[str, str]] | None = None
 
     @property
@@ -381,8 +404,9 @@ class ThreadCatalog:
         except OSError:
             self._title_cache = None
             return {}
-        if self._title_cache and self._title_cache[0] == signature:
-            return self._title_cache[1]
+        cached = self._title_cache
+        if cached and cached[0] == signature:
+            return cached[1]
         titles: dict[str, str] = {}
         try:
             with self.session_index_path.open("r", encoding="utf-8", errors="ignore") as handle:
@@ -390,6 +414,8 @@ class ThreadCatalog:
                     try:
                         row = json.loads(line)
                     except ValueError:
+                        continue
+                    if not isinstance(row, dict):
                         continue
                     session_id = row.get("id")
                     title = row.get("thread_name")
@@ -441,14 +467,15 @@ class ThreadCatalog:
         """Locate readable original history by session_meta identity, not its filename."""
         metadata = self.metadata(session_id)
         raw = metadata.get("rollout_path") if metadata else None
+        from itertools import chain
         candidates = [Path(str(raw).replace("\\\\?\\", ""))] if raw else []
-        if self.sessions_root.is_dir():
-            candidates.extend(self.sessions_root.rglob("*.jsonl"))
+        # Do not enumerate every session before checking a verified direct path.
+        fallback = self.sessions_root.rglob("*.jsonl") if self.sessions_root.is_dir() else ()
         # Windows session metadata can use an 8.3 profile path while the
         # validated run cwd is expanded (e.g. RUNNER~1 vs runneradmin).
         # Compare actual existing directories, not two spellings of one cwd.
         normalize = lambda value: os.path.normcase(str(Path(str(value).replace("\\\\?\\", "")).resolve(strict=True)))
-        for path in dict.fromkeys(candidates):
+        for path in chain(candidates, fallback):
             try:
                 with path.open("r", encoding="utf-8") as handle:
                     obj = json.loads(handle.readline())
@@ -471,46 +498,21 @@ class ThreadCatalog:
         if path is None:
             return False
         try:
-            stamp = path.stat().st_mtime_ns
+            signature = _file_signature(path.stat())
+            cached = self._active_cache.get(session_id)
+            if cached and cached[:2] == (path, signature):
+                return cached[2]
+            with path.open("rb") as handle:
+                # On Windows path stat and fstat may disagree on ctime (file
+                # creation vs. change time). Compare like fields across APIs;
+                # the path-to-path check below still compares all five.
+                descriptor = _file_signature(os.fstat(handle.fileno()))
+                if descriptor[:4] != signature[:4]:
+                    return False
+                active = active_at_end(handle, signature[2], self.TERMINAL_TYPES)
+            if _file_signature(path.stat()) != signature:
+                return False  # concurrent append or rotation: retry on next call
         except OSError:
             return False
-        cached = self._active_cache.get(session_id)
-        if cached and cached[0] == stamp:
-            return cached[1]
-        try:
-            handle = path.open("rb")
-        except OSError:
-            return False
-        saw_event = False
-        terminal_seen = False
-        after_terminal = False
-        with handle:
-            for raw in handle:
-                if not raw.strip():
-                    continue
-                saw_event = True
-                # Avoid decoding Codex's very large instruction payloads. Only
-                # event_msg records can establish the terminal state.
-                if b'"type":"event_msg"' not in raw and b'"type": "event_msg"' not in raw:
-                    if terminal_seen and (b'"role":"user"' in raw or b'"role": "user"' in raw or
-                                          b'"type":"reasoning"' in raw or b'"type": "reasoning"' in raw or
-                                          b'"type":"function_call"' in raw or b'"type": "function_call"' in raw or
-                                          b'"type":"custom_tool_call"' in raw or b'"type": "custom_tool_call"' in raw):
-                        after_terminal = True
-                    continue
-                try:
-                    obj = json.loads(raw.decode("utf-8", "ignore"))
-                except (TypeError, ValueError, UnicodeError):
-                    if terminal_seen:
-                        after_terminal = True
-                    continue
-                payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
-                event_type = payload.get("type") or obj.get("payload_type")
-                if event_type in self.TERMINAL_TYPES:
-                    terminal_seen = True
-                    after_terminal = False
-                elif terminal_seen and event_type not in {"token_count"}:
-                    after_terminal = True
-        active = saw_event and (not terminal_seen or after_terminal)
-        self._active_cache[session_id] = (stamp, active)
+        self._active_cache[session_id] = (path, signature, active)
         return active

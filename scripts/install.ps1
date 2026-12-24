@@ -169,6 +169,14 @@ try {
         $buildSource = Join-Path $installTemp "source"
         New-Item -ItemType Directory -Force -Path $buildSource | Out-Null
         Copy-Item -LiteralPath (Join-Path $Root "plotkeeper") -Destination $buildSource -Recurse
+        # Match the package-dir mapping in pyproject.toml without copying any runtime files.
+        foreach ($kind in @('contract', 'review')) {
+            $dir = "integrations/codex/bundled/skills/production-goal-$kind/scripts"
+            $dest = Join-Path $buildSource $dir
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+            $validator = Join-Path $Root "$dir/validate_${kind}_receipt.py"
+            Copy-Item -LiteralPath $validator -Destination $dest -ErrorAction Stop
+        }
         foreach ($name in @("pyproject.toml", "README.md", "LICENSE")) {
             $sourceFile = Join-Path $Root $name
             if (Test-Path -LiteralPath $sourceFile) { Copy-Item -LiteralPath $sourceFile -Destination $buildSource }

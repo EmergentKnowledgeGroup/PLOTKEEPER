@@ -35,6 +35,12 @@
           <select id="run-selector" class="sr-only" aria-hidden="true" tabindex="-1"><option value="">Loading runs…</option></select>
         </div>
       </div>
+      <div class="live-tools">
+        <button id="refresh" class="button button-quiet" type="button">Refresh</button>
+        <label><input id="follow" type="checkbox"> Follow changes</label>
+        <label class="local-filter"><input type="checkbox" id="pending-only"> Pending only</label>
+        <span id="snapshot-status" role="status"></span>
+      </div>
     </header>
 
     <section class="working-strip" aria-label="Current work">

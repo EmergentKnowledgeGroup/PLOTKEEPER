@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "plotkeeper"
-version = "0.1.13"
+version = "0.1.14"
 description = "Read-only Codex Specswarm run ledger and review gate"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,8 +13,11 @@ license = "Apache-2.0"
 [project.scripts]
 plotkeeper = "plotkeeper.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["plotkeeper*"]
+[tool.setuptools]
+packages = ["plotkeeper", "plotkeeper._validators"]
+package-dir = {"plotkeeper._validators" = "integrations/codex/bundled/skills"}
+include-package-data = false
 
 [tool.setuptools.package-data]
 plotkeeper = ["web/*.html", "web/*.css", "web/*.js"]
+"plotkeeper._validators" = ["production-goal-contract/scripts/validate_contract_receipt.py", "production-goal-review/scripts/validate_review_receipt.py"]

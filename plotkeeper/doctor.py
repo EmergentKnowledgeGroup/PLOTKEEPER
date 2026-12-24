@@ -40,6 +40,16 @@ def diagnose(source_root: Path | None = None) -> dict:
             issues.append("source_package_missing")
         else:
             expected, actual = _files(source), _files(active)
+            # Wheels carry a private copy of the two source validators.
+            if source != active:
+                for kind in ('contract', 'review'):
+                    relative = f'production-goal-{kind}/scripts/validate_{kind}_receipt.py'
+                    validator = source.parent / 'integrations/codex/bundled/skills' / relative
+                    if not validator.is_file():
+                        if 'source_validator_missing' not in issues:
+                            issues.append('source_validator_missing')
+                        continue
+                    expected['_validators/' + relative] = hashlib.sha256(validator.read_bytes()).hexdigest()
             differences = sorted(key for key in expected.keys() | actual.keys()
                                  if expected.get(key) != actual.get(key))
             if differences:

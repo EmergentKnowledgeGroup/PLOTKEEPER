@@ -2,9 +2,8 @@
 
 ## Current patch
 
-This candidate is `0.1.13`. See [agent upgrade and rollback instructions](AGENT_REPAIR.md).
-The installer bundle is qualified in an isolated Windows checkout; it does not
-claim the user's live installation has been upgraded. Before declaring the local dashboard ready, verify
+This candidate is `0.1.14`. See [agent upgrade and rollback instructions](AGENT_REPAIR.md).
+Qualify this candidate’s installer in an isolated Windows checkout. Earlier installer results do not qualify this payload. Before declaring the local dashboard ready, verify
 that `/health` is healthy and `/` returns HTTP 200 with a non-empty HTML body
 containing `<html` and the exact `data-testid="plotkeeper-app"` marker. The installer/startup scripts replace a
 listener only when its process is Plotkeeper-owned; a foreign process on the
@@ -52,30 +51,11 @@ The GitHub workflow passes the same pointer through
 authorized release contract (including an `RL-NONE` lane) cannot unlock or
 supersede the designated release contract.
 
-## First public release
+## Publication and rollback
 
-The first public release target is `EmergentKnowledgeGroup/PLOTKEEPER`, with
-local `main` pushed as the GitHub default branch only after an exact-SHA
-independent `DEPLOY_READY` review passes.
+Use `EmergentKnowledgeGroup/PLOTKEEPER`. The protected starting revision for this consolidation is `a704fb114b756baa486d1fdc86f0f564a0b15f04` on main, not the older v0.1.12 tag. Recheck the base before promotion. The earlier resource-safe upgrade contract alone does not authorize the new paths or behavior.
 
-Pre-push checks:
-
-```powershell
-git status --short --branch
-git diff b13dd6fdfde56f09bf3f07da78002970fcdbe744..HEAD --check
-py -3 -m unittest discover -s tests -v
-```
-
-## Rollback
-
-The protected public baseline for this release is
-`b13dd6fdfde56f09bf3f07da78002970fcdbe744` (public main before 0.1.13,
-including v0.1.12). If the `v0.1.13` release is defective, preserve its exact
-commit for audit and prepare a reviewed revert PR restoring that baseline's
-code. Do not use the historical v0.1.11 force-push recipe for this candidate.
-Requalify the revert under the active release gate and verify public main after
-merging it. A source revert does not authorize overwriting a newer live ledger.
-Use the private installer backup for a local environment/source rollback as
-described in `AGENT_REPAIR.md`; retain current runtime data and any post-upgrade
-work. The old 2026-10-05 local-only contract remains immutable historical evidence;
-only the tracked release pointer selects the current 2026-10-14 authority.
+1. Require a current scoped release designation and independent exact-revision VALIDATED, MERGE_READY and DEPLOY_READY receipts. Resolve substantive review findings and required CI. Preserve the verifier and its signature checks.
+2. In an isolated Windows environment with empty test sessions, exercise the complete test suite, dashboard and offline checklist, build the source and wheel installer, verify its manifest, and test fresh install, repeat upgrade, repair and rollback. Do not run installer tests against a personal environment.
+3. Publish only the verified revision. Confirm remote main, tag, release notes, downloadable assets and checksums independently. A PR, source version or CI pass alone is not a release.
+4. On failure preserve the candidate for investigation. Use a separately reviewed revert, never a forced history rewrite. Retain live data and restore a known backup in isolation. Never use an old executable to downgrade a migrated ledger.
