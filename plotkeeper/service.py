@@ -826,7 +826,7 @@ class PlotkeeperService:
                     run = service.ledger.get(rid)
                     if run and run.state != RunState.CLOSED:
                         reports = service.ledger.reports(rid)
-                        root_identity = service._identity(run)
+                        root_identity = service._identity(run, run.root_session_id)
                         sessions = [{"session_id": run.root_session_id, "status": run.state.value,
                                      "task_id": root_identity.get("task_id"),
                                      "agent_path": root_identity.get("agent_path"),

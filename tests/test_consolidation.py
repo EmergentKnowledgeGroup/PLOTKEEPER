@@ -198,3 +198,25 @@ class ScannerRecovery(unittest.TestCase):
                 self.assertEqual(len(changed.claims), 1)
                 self.assertFalse(changed.invoked_specswarm)
                 self.assertEqual(self.scanner().scan(), [])
+
+    def test_upgrade_preserves_legacy_activation_boundary(self):
+        historical = self.meta + self.row + self.quiet
+        self.path.write_bytes(historical)
+        self.db.set_watermark(str(self.path), len(historical))
+        scanner = self.scanner()
+        self.assertEqual(scanner.scan(), [])
+        self.path.write_bytes(self.meta + self.row + self.quiet.replace(b'ordinary12', b'ordinary34') + self.quiet)
+        self.assertFalse(any(o.invoked_specswarm for o in scanner.scan()))
+        self.assertEqual(self.db.scan_checkpoint(str(self.path))[1][1], len(historical))
+        self.assertEqual(self.scanner().scan(), [])
+        with self.path.open('ab') as f:
+            f.write(self.row)
+        self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
+        self.assertEqual(self.scanner().scan(), [])
+
+    def test_upgrade_aligns_partial_legacy_boundary(self):
+        self.path.write_bytes(self.meta + self.row)
+        self.db.set_watermark(str(self.path), len(self.meta + self.row)-3)
+        self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
+        self.assertEqual(self.db.scan_checkpoint(str(self.path))[1][1], len(self.meta))
+        self.assertEqual(self.scanner().scan(), [])

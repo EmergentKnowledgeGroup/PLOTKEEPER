@@ -284,3 +284,26 @@ class Rebuild(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(3)
+
+    def test_root_session_identity_when_child_active(self):
+        self.db.attach_child(self.rid, 'child')
+        catalog = self.svc.thread_catalog
+        with mock.patch.object(catalog, 'metadata', side_effect=lambda sid: {'id': sid, 'task_label': 'label:'+sid}), \
+                mock.patch.object(catalog, 'is_active', side_effect=lambda sid: sid == 'child'), \
+                self.svc.serve(port=0) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(.01,))
+            thread.start()
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            try:
+                conn.request('GET', '/api/runs/'+self.rid)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                data = json.loads(response.read())
+                self.assertEqual(data['run']['bound_session_id'], 'child')
+                root = data['sessions'][0]
+                self.assertEqual((root['session_id'],root['task_id'],root['task_label']),
+                                 ('SECRET-root','SECRET-root','label:SECRET-root'))
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join(3)

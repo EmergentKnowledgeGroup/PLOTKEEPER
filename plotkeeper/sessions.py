@@ -349,7 +349,9 @@ class SessionScanner:
                         pass
                     # Restore the observed range once after restart. Exclude the
                     # activation prefix and keep normal appends incremental.
-                    start = previous.observed_start if previous else saved[1] if saved else 0
+                    # Pre-checkpoint ledgers only know their aligned watermark.
+                    # Never include that historical prefix in replay comparisons.
+                    start = previous.observed_start if previous else saved[1] if saved else offset
                     start = min(offset, start)
                     observed = hashlib.sha256()
                     if offset and previous and previous.observed_digest is not None and size > prior[2]:
