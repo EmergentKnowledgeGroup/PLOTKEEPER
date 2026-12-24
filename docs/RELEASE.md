@@ -59,3 +59,8 @@ Use `EmergentKnowledgeGroup/PLOTKEEPER`. The protected starting revision for thi
 2. In an isolated Windows environment with empty test sessions, exercise the complete test suite, dashboard and offline checklist, build the source and wheel installer, verify its manifest, and test fresh install, repeat upgrade, repair and rollback. Do not run installer tests against a personal environment.
 3. Publish only the verified revision. Confirm remote main, tag, release notes, downloadable assets and checksums independently. A PR, source version or CI pass alone is not a release.
 4. On failure preserve the candidate for investigation. Use a separately reviewed revert, never a forced history rewrite. Retain live data and restore a known backup in isolation. Never use an old executable to downgrade a migrated ledger.
+
+
+### Transcript recovery at first startup
+
+The scanner follows append-only Codex sessions, not arbitrary edits to old logs. If a transcript is locked during activation, the scanner retries on the next poll. For a replacement before that poll, it uses the original standard rollout filename UUID or a unique path match captured from the read-only thread registry. Copies keep the history boundary; a distinct session starts at its first record. Keep rollout names and registry entries accurate. If a locked, anonymous file is replaced before any successful read and neither identifier exists, old and new prefixes are indistinguishable. Plotkeeper warns and keeps the boundary rather than launching work from possible history. Check the dashboard, and repeat a missed request in a fresh session. Do not reset the ledger.

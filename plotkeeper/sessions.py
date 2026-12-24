@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -236,6 +237,7 @@ class _ScanState:
     observed_digest: Any = None
     tail_digest: bytes | None = None
     events: dict[str, int] | None = None
+    locked_session: str | None = None
 
 
 class SessionScanner:
@@ -271,7 +273,7 @@ class SessionScanner:
             self._set(key, state.offset, checkpoint=[state.signature, state.observed_start,
                       state.head_digest.hex() if state.head_digest else None,
                       state.observed_digest.hexdigest() if state.observed_digest else None,
-                      state.events or {}])
+                      state.events or {}, state.locked_session])
         else:
             self._set(key, state.offset)
         self._files[key] = state
@@ -287,7 +289,7 @@ class SessionScanner:
             raise OSError('Transcript changed while checking overlap')
         return hashlib.sha256(data).digest()
 
-    def initialize(self) -> None:
+    def initialize(self, lookup_session=None) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         for path in self.root.rglob('*.jsonl'):
             try:
@@ -309,7 +311,19 @@ class SessionScanner:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
                     pass
-            self._save(str(path), _ScanState(signature, end, activation_head, observed_start=end))
+            # When the original is locked, capture its identity now. A later
+            # registry lookup could already be pointing at its replacement.
+            locked_session = None
+            if self._checkpoint and end and activation_head is None:
+                match = re.fullmatch(
+                    r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
+                    r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl', path.name, re.I)
+                if match:
+                    locked_session = match[1].lower()
+                elif lookup_session:
+                    locked_session = lookup_session(path)
+            self._save(str(path), _ScanState(signature, end, activation_head, observed_start=end,
+                                             locked_session=locked_session))
 
     def scan(self) -> list[SessionObservation]:
         found: list[SessionObservation] = []
@@ -320,7 +334,11 @@ class SessionScanner:
                 key = str(path)
                 signature = _file_signature(path.stat())
                 previous = self._files.get(key)
-                if previous and previous.signature == signature:
+                # A stat-only fence from a temporary lock is not a completed
+                # checkpoint. Resolve it on the first readable poll, not after
+                # the next append (which could be a different session).
+                provisional = self._checkpoint and previous and previous.head_digest is None
+                if previous and previous.signature == signature and not provisional:
                     continue
                 saved = None
                 if previous:
@@ -344,16 +362,34 @@ class SessionScanner:
                     # the session. Keep its activation fence, but revalidate the
                     # observed range on a new file instead of assuming append.
                     replaced = prior is not None and signature[:2] != prior[:2]
-                    if size < offset or (old_head is not None and old_head != head_digest):
-                        offset = 0
-                    elif offset and not old_head:
-                        offset = self._boundary(handle, offset)
                     metadata = {}
+                    session_id = None
                     try:
                         obj = json.loads(head.decode("utf-8", "ignore"))
-                        metadata = _payload(obj) if isinstance(obj, dict) else {}
+                        if isinstance(obj, dict):
+                            metadata = _payload(obj)
+                            if obj.get('type') == 'session_meta':
+                                session_id = _meta(obj)[0]
                     except (ValueError, UnicodeError):
                         pass
+                    if replaced and offset and old_head is None:
+                        identity = previous.locked_session if previous else saved[5] if len(saved) > 5 else None
+                        if identity and session_id:
+                            if identity.casefold() != session_id.casefold():
+                                offset = 0
+                        else:
+                            logging.getLogger(__name__).warning(
+                                'Locked transcript replaced before identity was available; '
+                                'preserving history. Repeat any missed request in a new session.')
+                    if old_head is not None and old_head != head_digest:
+                        offset = 0
+                    elif size < offset:
+                        # A restore within this session can discard recent
+                        # observations without making pre-activation rows new.
+                        fence = previous.observed_start if previous else saved[1] if saved else 0
+                        offset = self._boundary(handle, min(size, fence))
+                    elif offset and not old_head:
+                        offset = self._boundary(handle, offset)
                     # Restore the observed range once after restart. Exclude the
                     # activation prefix and keep normal appends incremental.
                     # Pre-checkpoint ledgers only know their aligned watermark.
@@ -444,6 +480,21 @@ class ThreadCatalog:
     @property
     def available(self) -> bool:
         return self.path.is_file()
+
+    def locked_session(self, path: Path) -> str | None:
+        """Only queried at activation for a locked, nonstandard rollout."""
+        if not self.available:
+            return None
+        try:
+            db = sqlite3.connect(self.path.absolute().as_uri() + '?mode=ro', uri=True, timeout=0.1)
+            try:
+                rows = db.execute('SELECT id FROM threads WHERE rollout_path=? LIMIT 2',
+                                  (str(path),)).fetchall()
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return None
+        return str(rows[0][0]) if len(rows) == 1 and rows[0][0] else None
 
     def metadata(self, session_id: str) -> dict[str, Any] | None:
         titles = self._thread_titles()

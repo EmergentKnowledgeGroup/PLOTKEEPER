@@ -36,7 +36,7 @@ class PlotkeeperService:
         self.thread_catalog = thread_catalog or ThreadCatalog(codex_state_path, sessions_root, session_index_path)
         self._session_identity: dict[str, dict[str, Any]] = {}
         if self.ledger.get_meta("activation_at") is None:
-            self.scanner.initialize()
+            self.scanner.initialize(getattr(self.thread_catalog, 'locked_session', None))
             self.ledger.set_meta("activation_at", self._now())
         self._events: list[dict[str, Any]] = []
         self.viewer = None

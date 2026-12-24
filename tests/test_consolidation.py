@@ -251,3 +251,89 @@ class ScannerRecovery(unittest.TestCase):
                     self.assertEqual(service.ledger.watch_candidates(), [])
                 finally:
                     service.close_db()
+
+    def test_retry_locked_activation_before_rotation(self):
+        self.path.write_bytes(self.meta + self.quiet)
+        scanner = self.scanner()
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+            scanner.initialize()
+            self.assertEqual(scanner.scan(), [])
+        self.assertEqual(scanner.scan(), [])
+        self.assertIsNotNone(self.db.scan_checkpoint(str(self.path))[1][2])
+        with mock.patch.object(Path, 'open', side_effect=AssertionError('quiet reopen')):
+            self.assertEqual(scanner.scan(), [])
+        replacement = self.root / 'new'
+        replacement.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+        replacement.replace(self.path)
+        self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+        self.assertEqual(self.scanner().scan(), [])
+
+    def test_restore_to_activation_offset_does_not_replay_history(self):
+        history = self.meta+self.row
+        self.path.write_bytes(history)
+        scanner = self.scanner()
+        scanner.initialize()
+        with self.path.open('ab') as stream:
+            stream.write(self.quiet)
+        self.assertFalse(any(o.invoked_specswarm for o in scanner.scan()))
+        self.path.write_bytes(history)
+        self.assertFalse(any(o.invoked_specswarm for o in self.scanner().scan()))
+        with self.path.open('ab') as stream:
+            stream.write(self.row)
+        self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
+
+    def test_replaced_before_first_read_uses_activation_registry_not_current_registry(self):
+        import sqlite3
+        from plotkeeper import PlotkeeperService
+        registry = self.root / 'threads.sqlite'
+        def boot():
+            service = PlotkeeperService(ledger_path=self.root / 'service.db', sessions_root=self.root,
+                                         codex_state_path=registry, session_index_path=self.root / 'index')
+            self.addCleanup(service.close_db)
+            return service
+        self.path.write_bytes(self.meta + self.quiet)
+        db = sqlite3.connect(registry)
+        self.addCleanup(db.close)
+        with db:
+            db.execute('CREATE TABLE threads(id TEXT,rollout_path TEXT)')
+            db.execute('INSERT INTO threads VALUES(?,?)', ('fixture',str(self.path)))
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+            boot().close_db()
+        with db:
+            db.execute("UPDATE threads SET id='another'")
+        replacement = self.root / 'new'
+        replacement.write_bytes(self.meta.replace(b'fixture',b'another') + self.row)
+        replacement.replace(self.path)
+        service = boot()
+        self.assertEqual([e['session_id'] for e in service.poll_once() if e['type']=='run_enrolled'], ['another'])
+        self.assertEqual(service.poll_once(), [])
+
+    def test_locked_rollout_identity_before_first_poll(self):
+        sid = b'0191f831-af09-7200-b9c9-006dcf120001'
+        other = sid[:-1]+b'2'
+        meta = self.meta.replace(b'fixture', sid)
+        path = self.root / ('rollout-2026-11-01T12-13-14-' + sid.decode() + '.jsonl')
+        for original, new, want in [(meta+self.row, meta+self.row+self.quiet, []),
+                                    (meta+self.quiet, meta.replace(sid,other)+self.row, [other.decode()])]:
+            path.write_bytes(original)
+            with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+                self.scanner().initialize()
+            replacement = self.root / 'new'
+            replacement.write_bytes(new)
+            replacement.replace(path)
+            self.assertEqual([o.session_id for o in self.scanner().scan() if o.invoked_specswarm], want)
+            self.assertEqual(self.scanner().scan(), [])
+
+    def test_unidentifiable_locked_copy_warns_instead_of_replaying(self):
+        self.path.write_bytes(self.meta+self.row)
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+            self.scanner().initialize()
+        replacement = self.root / 'copy'
+        replacement.write_bytes(self.meta+self.row+self.quiet)
+        replacement.replace(self.path)
+        with self.assertLogs('plotkeeper.sessions', level='WARNING') as logs:
+            self.assertFalse(any(o.invoked_specswarm for o in self.scanner().scan()))
+        self.assertIn('preserving history', logs.output[0])
+        with self.path.open('ab') as stream:
+            stream.write(self.row)
+        self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
