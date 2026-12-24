@@ -372,14 +372,17 @@ class SessionScanner:
                                 session_id = _meta(obj)[0]
                     except (ValueError, UnicodeError):
                         pass
-                    if replaced and offset and old_head is None:
+                    # A writer may truncate and refill the existing file. Compare
+                    # session identity on the first readable head, not just on
+                    # an inode change (timestamps may also be preserved).
+                    if prior and offset and old_head is None:
                         identity = previous.locked_session if previous else saved[5] if len(saved) > 5 else None
                         if identity and session_id:
                             if identity.casefold() != session_id.casefold():
                                 offset = 0
-                        else:
+                        elif signature != prior:
                             logging.getLogger(__name__).warning(
-                                'Locked transcript replaced before identity was available; '
+                                'Locked transcript changed before identity was available; '
                                 'preserving history. Repeat any missed request in a new session.')
                     if old_head is not None and old_head != head_digest:
                         offset = 0

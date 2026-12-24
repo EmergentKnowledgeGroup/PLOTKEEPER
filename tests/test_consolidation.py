@@ -337,3 +337,36 @@ class ScannerRecovery(unittest.TestCase):
         with self.path.open('ab') as stream:
             stream.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
+
+    def test_locked_rollout_rewritten_in_place_before_unlock(self):
+        original = b'0191f831-af09-7200-b9c9-006dcf120001'
+        other = original[:-1] + b'2'
+        meta = self.meta.replace(b'fixture', original)
+        path = self.root / ('rollout-2026-11-01T12-13-14-' + original.decode() + '.jsonl')
+        for delta in (-1, 0, 1):
+            for restart in (False, True):
+                with self.subTest(delta=delta, restart=restart):
+                    path.write_bytes(meta + self.quiet * 2)
+                    before = path.stat()
+                    scanner = self.scanner()
+                    with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+                        scanner.initialize()
+                    path.write_bytes(meta.replace(original, other) + self.row + self.quiet * (1 + delta))
+                    self.assertEqual(before.st_ino, path.stat().st_ino)
+                    if restart:
+                        scanner = self.scanner()
+                    self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], [other.decode()])
+                    self.assertEqual(self.scanner().scan(), [])
+
+    def test_locked_rollout_rewritten_copy_keeps_history_fenced(self):
+        sid = b'0191f831-af09-7200-b9c9-006dcf120001'
+        path = self.root / ('rollout-2026-11-01T12-13-14-' + sid.decode() + '.jsonl')
+        history = self.meta.replace(b'fixture', sid) + self.row
+        path.write_bytes(history + self.quiet)
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('busy')):
+            self.scanner().initialize()
+        path.write_bytes(history)
+        self.assertFalse(any(o.invoked_specswarm for o in self.scanner().scan()))
+        with path.open('ab') as f:
+            f.write(self.row)
+        self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
