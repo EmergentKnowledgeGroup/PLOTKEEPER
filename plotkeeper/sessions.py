@@ -484,6 +484,13 @@ class SessionScanner:
                     obs = parse_session(path, complete_lines(), delta_only=offset > 0, metadata=metadata,
                                         accept_event=accept_event)
                     tail = self._tail(handle, start, consumed_offset)
+                    # A same-signature in-place rewrite can mix A's buffered
+                    # header with B's events. Confirm through a fresh buffer
+                    # before publishing either observations or a checkpoint.
+                    # A mismatch retries from the untouched state next poll.
+                    with path.open('rb') as current:
+                        if current.readline(len(head)) != head:
+                            continue
                     if (_file_signature(os.fstat(handle.fileno()))[:4] != signature[:4]
                             or _file_signature(path.stat()) != signature):
                         continue

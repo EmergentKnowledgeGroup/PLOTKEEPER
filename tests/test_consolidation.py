@@ -173,6 +173,36 @@ class ScannerRecovery(unittest.TestCase):
                 self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
                 self.assertEqual(self.scanner().scan(), [])
 
+    def test_first_scan_does_not_mix_header_and_events(self):
+        from plotkeeper import sessions
+        for restart in (False, True):
+            for count in (1, 1000):
+                with self.subTest(restart=restart, count=count):
+                    prefix = self.quiet * count
+                    self.path.write_bytes(self.meta + prefix)
+                    scanner = self.scanner()
+                    scanner.initialize(lambda _: 'fixture')
+                    with self.path.open('ab') as stream:
+                        stream.write(self.quiet)
+                    if restart:
+                        scanner = self.scanner()
+                    stamp = sessions._file_signature(self.path.stat())
+                    replacement = self.meta.replace(b'fixture', b'another') + prefix + self.row
+                    self.assertEqual(len(replacement), stamp[2])
+                    boundary = scanner._boundary
+
+                    def replace(handle, end):
+                        self.path.write_bytes(replacement)
+                        return boundary(handle, end)
+
+                    with mock.patch.object(sessions, '_file_signature', return_value=stamp):
+                        with mock.patch.object(scanner, '_boundary', replace):
+                            first = scanner.scan()
+                        self.assertEqual(self.path.read_bytes(), replacement)
+                        seen = first + scanner.scan()
+                    self.assertEqual([o.session_id for o in seen if o.invoked_specswarm], ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_first_poll_checks_identity_even_when_file_stats_match(self):
         from plotkeeper import sessions
         self.path.write_bytes(self.meta + self.quiet)
