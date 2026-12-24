@@ -135,3 +135,36 @@ class ScannerRecovery(unittest.TestCase):
         with mock.patch.object(Path, 'open', rotate):
             seen = s.scan() + s.scan() + s.scan()
         self.assertEqual([o.invoked_specswarm for o in seen], [True])
+
+    def test_activation_race_never_enrolls_historical_invocation(self):
+        original = Path.open
+        for fail_open in (False, True):
+            with self.subTest(fail_open=fail_open):
+                path = self.root / f'start-{fail_open}.jsonl'
+                path.write_bytes(self.meta + self.row)
+                def change(target, *args, **kwargs):
+                    if target == path:
+                        if fail_open:
+                            raise PermissionError('temporary contention')
+                        with original(target, 'ab') as f:
+                            f.write(self.quiet)
+                    return original(target, *args, **kwargs)
+                with mock.patch.object(Path, 'open', change):
+                    self.scanner().initialize()
+                self.assertEqual(self.db.watermark(str(path)), len(self.meta + self.row))
+                with path.open('ab') as f:
+                    f.write(self.quiet)
+                s = self.scanner()
+                self.assertFalse(any(o.invoked_specswarm for o in s.scan()))
+                with path.open('ab') as f:
+                    f.write(self.row)
+                self.assertEqual([o.invoked_specswarm for o in s.scan()], [True])
+                self.assertEqual(s.scan(), [])
+
+    def test_growth_with_changed_prior_tail(self):
+        self.path.write_bytes(self.meta + self.quiet)
+        s = self.scanner()
+        s.scan()
+        self.path.write_bytes(self.meta + self.row + self.quiet)
+        self.assertEqual([o.invoked_specswarm for o in s.scan()], [True])
+        self.assertEqual(s.scan(), [])
