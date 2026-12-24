@@ -292,20 +292,27 @@ class SessionScanner:
     def initialize(self, lookup_session=None) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         for path in self.root.rglob('*.jsonl'):
-            # Capture the fallback BEFORE observing the size. A path can
-            # rotate together with its registry row as soon as stat returns.
-            # Never use a later registry identity to label an earlier offset.
+            # The registry and filesystem do not share a transaction. Bracket
+            # a custom lookup with file observations. A replacement DURING the
+            # lookup needs a fresh registration, not A's id with B's size.
+            # Once sampled, never relabel this fence on a later open.
             initial_session = None
-            if self._checkpoint:
+            try:
                 match = re.fullmatch(
                     r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
                     r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl', path.name, re.I)
-                if match:
-                    initial_session = match[1].lower()
-                elif lookup_session:
+                if self._checkpoint and lookup_session and not match:
+                    before = _file_signature(os.stat(path))
                     initial_session = lookup_session(path)
-            try:
-                signature = _file_signature(path.stat())
+                    signature = _file_signature(path.stat())
+                    if before != signature:
+                        refreshed = lookup_session(path)
+                        initial_session = (refreshed if _file_signature(path.stat()) == signature
+                                           else None)
+                else:
+                    if self._checkpoint and match:
+                        initial_session = match[1].lower()
+                    signature = _file_signature(path.stat())
             except FileNotFoundError:
                 continue
             end = signature[2]
@@ -319,7 +326,8 @@ class SessionScanner:
                         # file that happens to exist after reading its tail.
                         # If the file changes, leave the original size provisional
                         # and resolve the boundary on the first stable scan.
-                        if opened[:4] == signature[:4] and end:
+                        if (opened[:4] == signature[:4] and end and
+                                _file_signature(path.stat()) == signature):
                             head = handle.readline(end)
                             if _file_signature(os.fstat(handle.fileno()))[:4] == opened[:4]:
                                 if head.endswith(b'\n'):
@@ -337,13 +345,22 @@ class SessionScanner:
                     # locked. First successful scan resolves its partial line.
                     pass
             locked_session = None
-            if original_head is not None and activation_head is None:
-                # The registry may already refer to the replacement. Prefer the
-                # original session captured before the interrupted boundary read.
+            if original_head is not None:
                 try:
                     obj = json.loads(original_head)
                     if isinstance(obj, dict) and obj.get('type') == 'session_meta':
-                        locked_session = _meta(obj)[0]
+                        header_session = _meta(obj)[0]
+                        if activation_head is None:
+                            # The read was interrupted after a complete header.
+                            # Preserve that observed identity for the retry.
+                            locked_session = header_session
+                        elif (initial_session and header_session and
+                              initial_session.casefold() != header_session.casefold()):
+                            # A same-tick, same-length in-place replacement can
+                            # preserve even the creation time on Windows. Never
+                            # certify a conflicting header as the original.
+                            activation_head = None
+                            end = signature[2]
                 except (ValueError, UnicodeError):
                     pass
             if end and activation_head is None and not locked_session:

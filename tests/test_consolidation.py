@@ -355,6 +355,59 @@ class ScannerRecovery(unittest.TestCase):
             stream.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
 
+    def test_registry_switch_before_stat_with_locked_replacement(self):
+        old_stat = Path.stat
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.path.write_bytes(self.meta)
+                other = self.root / 'swap'
+                other.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+
+                def replace(path, *args, **kwargs):
+                    if path == self.path and other.exists():
+                        other.replace(path)
+                    return old_stat(path, *args, **kwargs)
+
+                scanner = self.scanner()
+                with mock.patch.object(Path, 'stat', replace), mock.patch.object(
+                        Path, 'open', side_effect=PermissionError('locked')):
+                    scanner.initialize(lambda _: 'fixture' if other.exists() else 'another')
+                if restart:
+                    scanner = self.scanner()
+                self.assertFalse(any(o.invoked_specswarm for o in scanner.scan()))
+                with self.path.open('ab') as stream:
+                    stream.write(self.row)
+                self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+                self.assertEqual(self.scanner().scan(), [])
+
+    def test_same_tick_switch_after_stat_before_header(self):
+        from plotkeeper import sessions
+        old_open = Path.open
+        for restart in (False, True):
+            for copy in (False, True):
+                with self.subTest(restart=restart, copy=copy):
+                    history = self.meta + (self.row if copy else self.quiet)
+                    self.path.write_bytes(history)
+                    stamp = sessions._file_signature(self.path.stat())
+                    changed = history if copy else self.meta.replace(b'fixture', b'another') + self.row
+                    self.assertEqual(len(changed), len(history))
+
+                    def rotate(path, *args, **kwargs):
+                        if path == self.path:
+                            with old_open(path, 'wb') as stream:
+                                stream.write(changed)
+                        return old_open(path, *args, **kwargs)
+
+                    scanner = self.scanner()
+                    with mock.patch.object(sessions, '_file_signature', return_value=stamp), \
+                            mock.patch.object(Path, 'open', rotate):
+                        scanner.initialize(lambda _: 'fixture')
+                    if restart:
+                        scanner = self.scanner()
+                    self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm],
+                                     [] if copy else ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_registry_change_between_stat_and_open(self):
         import sqlite3
         registry = self.root / 'threads.sqlite'
