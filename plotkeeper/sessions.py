@@ -498,21 +498,24 @@ class ThreadCatalog:
         if path is None:
             return False
         try:
-            signature = _file_signature(path.stat())
-            cached = self._active_cache.get(session_id)
-            if cached and cached[:2] == (path, signature):
-                return cached[2]
-            with path.open("rb") as handle:
-                # On Windows path stat and fstat may disagree on ctime (file
-                # creation vs. change time). Compare like fields across APIs;
-                # the path-to-path check below still compares all five.
-                descriptor = _file_signature(os.fstat(handle.fileno()))
-                if descriptor[:4] != signature[:4]:
-                    return False
-                active = active_at_end(handle, signature[2], self.TERMINAL_TYPES)
-            if _file_signature(path.stat()) != signature:
-                return False  # concurrent append or rotation: retry on next call
+            # Reopen on a concurrent append or rotation; only cache stable reads.
+            for _ in range(3):
+                signature = _file_signature(path.stat())
+                cached = self._active_cache.get(session_id)
+                if cached and cached[:2] == (path, signature):
+                    return cached[2]
+                with path.open("rb") as handle:
+                    # On Windows path stat and fstat may disagree on ctime (file
+                    # creation vs. change time). Compare like fields across APIs;
+                    # the path-to-path check below still compares all five.
+                    descriptor = _file_signature(os.fstat(handle.fileno()))
+                    if descriptor[:4] != signature[:4]:
+                        continue
+                    active = active_at_end(handle, signature[2], self.TERMINAL_TYPES)
+                if _file_signature(path.stat()) != signature:
+                    continue
+                self._active_cache[session_id] = (path, signature, active)
+                return active
         except OSError:
             return False
-        self._active_cache[session_id] = (path, signature, active)
-        return active
+        return False

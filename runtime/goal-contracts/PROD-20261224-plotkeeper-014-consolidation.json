@@ -1,0 +1,309 @@
+{
+  "id": "PROD-20261224-plotkeeper-014-consolidation",
+  "status": "ACTIVE",
+  "contract_hash": "a354318e557715af94a4819202df791c986e2af7bf742a7e0708f5370ff88463",
+  "origin": "DIRECT",
+  "classification": "PRODUCTION_AFFECTING",
+  "user_goal": "Publish Plotkeeper 0.1.14 with the consolidated frontend, ledger safety, read-only Board Link, standalone viewers, documentation and reversible upgrade. No live install.",
+  "authority": {
+    "original_request_ref": "https://github.com/EmergentKnowledgeGroup/PLOTKEEPER/issues/11#issuecomment-8029153194",
+    "original_request_hash": "2e4890c85a2e344cf221d89687e064009c921e938e7bd33b052331f978a5576a",
+    "verbatim_text": "CTO record of owner authorization (24 December 2026): the owner explicitly authorized the scope in this issue, including completing review corrections, validation, merge, GitHub publication and closing the superseded work. Release target: Plotkeeper 0.1.14 from main a704fb114b756baa486d1fdc86f0f564a0b15f04 via #10, including #8 and #9. Include a successor release contract and designation, the dashboard and offline checklist, read-only Board Link, ledger recovery, installers, tests, documentation and fixes for all four CodeRabbit findings. Verify artifacts and rollback. No personal ledger migration or live installation. Separate independent QA and signed release decisions remain required; this owner authorization is not a QA verdict. Workbench adoption follows publication.",
+    "captured_at_utc": "2026-12-24T10:05:48Z",
+    "execution_authority": "AUTHORIZED",
+    "source_kind": "ISSUE_EXPORT",
+    "immutable_locator": "https://github.com/EmergentKnowledgeGroup/PLOTKEEPER/issues/11#issuecomment-8029153194@sha256:2e4890c85a2e344cf221d89687e064009c921e938e7bd33b052331f978a5576a"
+  },
+  "baseline": {
+    "protected_ref": "EmergentKnowledgeGroup/PLOTKEEPER main",
+    "sha": "a704fb114b756baa486d1fdc86f0f564a0b15f04",
+    "retrieved_at_utc": "2026-12-24T10:05:48Z",
+    "protection_evidence": "Verified GitHub main and local ancestor before designation. Recheck prior to fast-forward.",
+    "selection_reason": "Current main before #8, #9 and #10. No live source or runtime copied."
+  },
+  "allowed": {
+    "paths": [
+      ".gitignore",
+      "Board Link.cmd",
+      "CHANGELOG.md",
+      "PairDemo.cmd",
+      "Plotkeeper.cmd",
+      "Plotkeeper.html",
+      "README.md",
+      "board_link/README.md",
+      "board_link/__init__.py",
+      "board_link/board.py",
+      "board_link/desktop.py",
+      "board_link/pair.py",
+      "docs/RELEASE.md",
+      "docs/WORKBENCH.md",
+      "docs/images/checklist.png",
+      "examples/demo.py",
+      "plotkeeper/__init__.py",
+      "plotkeeper/activity.py",
+      "plotkeeper/board.py",
+      "plotkeeper/checklist.py",
+      "plotkeeper/cli.py",
+      "plotkeeper/doctor.py",
+      "plotkeeper/ledger.py",
+      "plotkeeper/pair.py",
+      "plotkeeper/review_runner.py",
+      "plotkeeper/service.py",
+      "plotkeeper/sessions.py",
+      "plotkeeper/viewer.py",
+      "plotkeeper/web/app.js",
+      "plotkeeper/web/index.html",
+      "plotkeeper/web/styles.css",
+      "pyproject.toml",
+      "runtime/goal-contracts/PROD-20261224-plotkeeper-014-consolidation.json",
+      "runtime/goal-contracts/RELEASE_CONTRACT.json",
+      "scripts/install.ps1",
+      "scripts/measure_local.py",
+      "scripts/pair_demo.py",
+      "scripts/standalone.py",
+      "tests/checklist.cjs",
+      "tests/dashboard.cjs",
+      "tests/test_backend.py",
+      "tests/test_board_link.py",
+      "tests/test_consolidation.py",
+      "tests/test_doctor.py",
+      "tests/test_launch_resources.py",
+      "tests/test_migration_atomic.py",
+      "tests/test_pair.py",
+      "tests/test_rebuild.py",
+      "tests/test_standalone.py"
+    ],
+    "resources": [
+      "Isolated candidate",
+      "Synthetic session roots and ledgers",
+      "GitHub PR, CodeRabbit, CI",
+      "Installer staging and public source"
+    ],
+    "semantic_changes": [
+      "Publish offline and watched checklists, launchers, dashboard and review documentation",
+      "Read-only Board Link pairing and revocation, bounded projection and paging",
+      "Atomic ledger migration and update, concurrent session observation, package and validator consistency",
+      "Qualify Windows upgrade, rollback and browser behavior, fix all reviewed defects and designate this release"
+    ]
+  },
+  "forbidden": {
+    "paths": [
+      "runtime/private/",
+      "runtime/plotkeeper.sqlite3",
+      "runtime/plotkeeper-connector.json",
+      "runtime/plotkeeper-owner.json",
+      "scripts/verify_public_release.py",
+      ".github/workflows/release-verifier.yml"
+    ],
+    "semantic_changes": [
+      "No real installation, startup registration, process termination or LP launch during candidate development",
+      "No change to SpecSwarm matching, review authority, goal lifecycle or file grants",
+      "No removal of unowned packages, startup entries, foreign listeners or user work",
+      "No claim that these source issues caused the system crash",
+      "No release verifier weakening or unsigned attestation"
+    ]
+  },
+  "invariants": [
+    "Watermarks advance only through complete records; unchanged files produce no replay",
+    "Changed/new files and rotated or truncated files remain observable",
+    "Reviewer exit status, ownership callback, failure latch and receipt gates are preserved",
+    "Installed/source drift is detected before a stale package is run by supported launchers",
+    "Upgrade preserves private runtime and dirty source; live installation remains untouched until user installs",
+    "Critical/major CodeRabbit findings and required checks must be resolved before merge",
+    "Offline viewers cannot trigger reviews. Changed enrollment invalidates sharing; no board writes.",
+    "Do not downgrade a ledger, replace a foreign listener or advance a different revision."
+  ],
+  "acceptance_cases": [
+    {
+      "id": "AC-UI",
+      "phase": "VALIDATED",
+      "promised_behavior": "Checklists, filtering, delayed selection and picker refresh preserve exact run and selection",
+      "forbidden_behavior": "Unsolicited networking or stale selection",
+      "target_and_actor": "Windows Edge",
+      "required_proof_ids": [
+        "PR-UI"
+      ]
+    },
+    {
+      "id": "AC-BOARD",
+      "phase": "VALIDATED",
+      "promised_behavior": "Read-only board, canonical enrollment, stale offsets and revocation are handled",
+      "forbidden_behavior": "Title leakage, writes, wrong run or weakened identity",
+      "target_and_actor": "Disposable ledgers",
+      "required_proof_ids": [
+        "PR-BOARD"
+      ]
+    },
+    {
+      "id": "AC-DATA",
+      "phase": "VALIDATED",
+      "promised_behavior": "Atomic updates, rollback on ambiguous history and safe concurrent scanner behavior",
+      "forbidden_behavior": "Lost history, replay, uncontrolled reviewer or migration of live data",
+      "target_and_actor": "Synthetic portable and Windows tests",
+      "required_proof_ids": [
+        "PR-DATA"
+      ]
+    },
+    {
+      "id": "AC-PACKAGE",
+      "phase": "VALIDATED",
+      "promised_behavior": "Installer, wheel and bundled validators match source; upgrades, orphan repair and rollback work",
+      "forbidden_behavior": "Dirty payloads, startup or live listener changes on operator machine",
+      "target_and_actor": "Windows isolated runners",
+      "required_proof_ids": [
+        "PR-PACKAGE"
+      ]
+    },
+    {
+      "id": "AC-REVIEW",
+      "phase": "MERGE_READY",
+      "promised_behavior": "Exact-head matrix and review disposition cover the complete diff",
+      "forbidden_behavior": "Unresolved material issue or failing required check",
+      "target_and_actor": "GitHub PR #10",
+      "required_proof_ids": [
+        "PR-REVIEW"
+      ]
+    },
+    {
+      "id": "AC-SHIP",
+      "phase": "DEPLOY_READY",
+      "promised_behavior": "Independent QA authorizes exact revision, verified assets and rollback plan",
+      "forbidden_behavior": "Unsigned promotion, force push or reuse of another receipt",
+      "target_and_actor": "Release staging",
+      "required_proof_ids": [
+        "PR-SHIP"
+      ]
+    },
+    {
+      "id": "AC-PUBLIC",
+      "phase": "ATTESTED",
+      "promised_behavior": "Public main, immutable tag, notes and downloaded assets match",
+      "forbidden_behavior": "Wrong commit or changed downloads",
+      "target_and_actor": "GitHub public release",
+      "required_proof_ids": [
+        "PR-PUBLIC"
+      ]
+    }
+  ],
+  "proof_requirements": [
+    {
+      "id": "PR-UI",
+      "phase": "VALIDATED",
+      "acceptance_case_ids": [
+        "AC-UI"
+      ],
+      "claim": "Checklists, filtering, delayed selection and picker refresh preserve exact run and selection",
+      "required_environment": "Windows Edge",
+      "command_or_read_only_check": "Run tests/checklist.cjs and tests/dashboard.cjs against the exact frontend",
+      "expected_observation": "Checklists, filtering, delayed selection and picker refresh preserve exact run and selection"
+    },
+    {
+      "id": "PR-BOARD",
+      "phase": "VALIDATED",
+      "acceptance_case_ids": [
+        "AC-BOARD"
+      ],
+      "claim": "Read-only board, canonical enrollment, stale offsets and revocation are handled",
+      "required_environment": "Disposable ledgers",
+      "command_or_read_only_check": "Run board_link, pair and consolidation tests",
+      "expected_observation": "Read-only board, canonical enrollment, stale offsets and revocation are handled"
+    },
+    {
+      "id": "PR-DATA",
+      "phase": "VALIDATED",
+      "acceptance_case_ids": [
+        "AC-DATA"
+      ],
+      "claim": "Atomic updates, rollback on ambiguous history and safe concurrent scanner behavior",
+      "required_environment": "Synthetic portable and Windows tests",
+      "command_or_read_only_check": "Run unittest discovery including migration, scanner, session, viewer and launch tests",
+      "expected_observation": "Atomic updates, rollback on ambiguous history and safe concurrent scanner behavior"
+    },
+    {
+      "id": "PR-PACKAGE",
+      "phase": "VALIDATED",
+      "acceptance_case_ids": [
+        "AC-PACKAGE"
+      ],
+      "claim": "Installer, wheel and bundled validators match source; upgrades, orphan repair and rollback work",
+      "required_environment": "Windows isolated runners",
+      "command_or_read_only_check": "Run upgrade, tamper, rollback, launcher and doctor checks; compare manifest and Git files",
+      "expected_observation": "Installer, wheel and bundled validators match source; upgrades, orphan repair and rollback work"
+    },
+    {
+      "id": "PR-REVIEW",
+      "phase": "MERGE_READY",
+      "acceptance_case_ids": [
+        "AC-REVIEW"
+      ],
+      "claim": "Exact-head matrix and review disposition cover the complete diff",
+      "required_environment": "GitHub PR #10",
+      "command_or_read_only_check": "Read reviews, replies, final checks, baseline and git diff",
+      "expected_observation": "Exact-head matrix and review disposition cover the complete diff"
+    },
+    {
+      "id": "PR-SHIP",
+      "phase": "DEPLOY_READY",
+      "acceptance_case_ids": [
+        "AC-SHIP"
+      ],
+      "claim": "Independent QA authorizes exact revision, verified assets and rollback plan",
+      "required_environment": "Release staging",
+      "command_or_read_only_check": "Verify candidate identity, evidence and signed predecessor chain",
+      "expected_observation": "Independent QA authorizes exact revision, verified assets and rollback plan"
+    },
+    {
+      "id": "PR-PUBLIC",
+      "phase": "ATTESTED",
+      "acceptance_case_ids": [
+        "AC-PUBLIC"
+      ],
+      "claim": "Public main, immutable tag, notes and downloaded assets match",
+      "required_environment": "GitHub public release",
+      "command_or_read_only_check": "Compare tag/main and download hashes; close superseded PRs only after verification",
+      "expected_observation": "Public main, immutable tag, notes and downloaded assets match"
+    }
+  ],
+  "review_requirements": [
+    {
+      "id": "RR-QA",
+      "phase": "DEPLOY_READY",
+      "required_role": "Independent bounded release QA"
+    },
+    {
+      "id": "RR-PR",
+      "phase": "MERGE_READY",
+      "required_role": "CodeRabbit substantive review"
+    }
+  ],
+  "release_requirements": [
+    {
+      "id": "RL-READY",
+      "phase": "DEPLOY_READY",
+      "required_receipt": "Independent QA and installer identity; not live attestation"
+    },
+    {
+      "id": "RL-PR",
+      "phase": "MERGE_READY",
+      "required_receipt": "Exact-head review/check disposition and enforced release gate"
+    }
+  ],
+  "stop_conditions": [
+    "Protected live state would be modified",
+    "Unexplained source overlap or foreign ownership",
+    "Relevant regression, required check or independent QA failure",
+    "Public verifier rejects candidate; do not bypass",
+    "Three substantive correction rounds without convergence"
+  ],
+  "known_discrepancies": [
+    "Latest published tag v0.1.12 trails main. #8 and #9 are included via #10. Workbench reciprocal activation is separate."
+  ],
+  "delegation": {
+    "contract_id_required_in_child_prompts": true,
+    "allowed_surfaces_must_be_explicit": true
+  },
+  "previous_contract": {
+    "path": "runtime/goal-contracts/PROD-20261014-plotkeeper-resource-safe-upgrade.json",
+    "sha256": "8a36640cba2218b1be8ee97930ea73d956f2b71531f867f6fa0695bbed797014"
+  }
+}

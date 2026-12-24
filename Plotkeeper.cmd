@@ -1,6 +1,6 @@
 @echo off
 setlocal
-where py.exe >nul 2>&1
+py.exe -3 -I -B -S -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
 if errorlevel 1 goto python
 py.exe -3 -I -B -S "%~dp0scripts\standalone.py" %*
 goto done

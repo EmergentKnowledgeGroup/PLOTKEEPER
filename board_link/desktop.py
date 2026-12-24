@@ -16,7 +16,7 @@ if __name__ == '__main__':
         sys.exit('Python 3.11+ required')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from board_link.board import snapshot
+from board_link.board import StalePage, snapshot
 from board_link.pair import BoardPair
 
 
@@ -159,12 +159,20 @@ class Desk:
             rid, cwd, *_ = self.current()
             start = self.offset + delta if delta else 0
             with closing(connect(self.file)) as db:
-                status, data = snapshot(db, rid, 'tasks', self.key, start)
+                try:
+                    status, data = snapshot(db, rid, 'tasks', self.key, start)
+                except StalePage:
+                    if not delta:
+                        raise
+                    start = 0
+                    status, data = snapshot(db, rid, 'tasks', self.key, start)
                 if status != 200 or self.current()[0] != rid:
                     raise ValueError('Unavailable')
-            if delta and data['revision'] != self.revision:
+            changed = delta and data['revision'] != self.revision
+            if changed and start:
                 self.view(0)
-                self.page.configure(text='Board changed · back to start')
+                if self.offset == 0 and self.refresh['state'] != 'disabled':
+                    self.page.configure(text='Board changed · back to start')
                 return
             self.offset, self.revision = start, data['revision']
             total, done = data['total'], data['completed']
@@ -174,6 +182,8 @@ class Desk:
             for task in data['tasks']:
                 self.table.insert('', 'end', values=(task['position'], task['title'], task['status']))
             self.page.configure(text=f'{start+1 if total else 0}–{min(start+50,total)} of {total}')
+            if changed:
+                self.page.configure(text='Board changed · back to start')
             self.prev.configure(state='normal' if start else 'disabled')
             self.next.configure(state='normal' if start+50 < total else 'disabled')
             self.share.configure(state='normal')

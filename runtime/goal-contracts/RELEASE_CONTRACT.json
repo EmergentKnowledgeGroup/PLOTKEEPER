@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "purpose": "PLOTKEEPER_PUBLIC_RELEASE",
-  "contract_id": "PROD-20261014-plotkeeper-resource-safe-upgrade",
-  "contract_path": "runtime/goal-contracts/PROD-20261014-plotkeeper-resource-safe-upgrade.json",
-  "contract_sha256": "49c08f53718b4e4d2d8eacc450edbe4a037acc5dac77769dc5415fd06d607e00"
+  "contract_id": "PROD-20261224-plotkeeper-014-consolidation",
+  "contract_path": "runtime/goal-contracts/PROD-20261224-plotkeeper-014-consolidation.json",
+  "contract_sha256": "b33eef2182ae0d5d90782db113f2239518cd212d9e76351c65a421998323e00b"
 }

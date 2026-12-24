@@ -49,6 +49,7 @@ class ChecklistView:
             return [(Path('Getting started.md'), _SAMPLE.encode())]
         remaining = MAX_BYTES
         files = []
+        identities = set()
         for path in self.paths:
             if path.suffix.lower() not in ('.md', '.markdown', '.txt'):
                 raise ValueError('Select a Markdown or plain text checklist.')
@@ -57,6 +58,10 @@ class ChecklistView:
                 before = os.fstat(f.fileno())
                 if not os.path.samestat(before, entry):
                     raise ValueError('Checklist was replaced during open.')
+                identity = (before.st_dev, before.st_ino)
+                if identity in identities:
+                    raise ValueError('Choose distinct checklists, not aliases of one file.')
+                identities.add(identity)
                 data = f.read(remaining + 1)
                 after = os.fstat(f.fileno())
             if len(data) > remaining:

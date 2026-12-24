@@ -1,7 +1,7 @@
 @echo off
 setlocal
 pushd "%~dp0" || exit /b 1
-where py.exe >nul 2>&1
+py.exe -3 -I -B -S -c "import sys, tkinter; sys.exit(sys.version_info < (3,11))" >nul 2>&1
 if errorlevel 1 goto python
 py.exe -3 -I -B -S board_link\desktop.py
 goto done

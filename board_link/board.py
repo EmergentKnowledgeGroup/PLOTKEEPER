@@ -31,6 +31,10 @@ SELECT summary.*, page.* FROM summary LEFT JOIN page ON summary.state != 'CLOSED
 """
 
 
+class StalePage(ValueError):
+    """The board no longer has a page at this previously valid offset."""
+
+
 def snapshot(db: Connection, run_id: str, view: str, key: bytes, start: int = 0) -> tuple[int, dict[str, Any]]:
     if view not in ('counts', 'tasks') or not re.fullmatch('[a-f0-9]{32}', run_id):
         return 404, {'error': 'not_found'}
@@ -46,7 +50,7 @@ def snapshot(db: Connection, run_id: str, view: str, key: bytes, start: int = 0)
     if run['requested']:
         check_in = 'acknowledged' if run['acknowledged'] else 'pending'
     if start and start >= run['total']:
-        raise ValueError('Refresh the board')
+        raise StalePage('Refresh the board')
     tasks = []
     # The same read transaction covers summary, page and the whole projection tag.
     # Keyed tags prevent offline guessing of titles from a captured tag.
