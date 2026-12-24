@@ -297,6 +297,7 @@ class SessionScanner:
             # lookup needs a fresh registration, not A's id with B's size.
             # Once sampled, never relabel this fence on a later open.
             initial_session = None
+            changed_during_lookup = False
             try:
                 match = re.fullmatch(
                     r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
@@ -305,17 +306,7 @@ class SessionScanner:
                     before = _file_signature(os.stat(path))
                     initial_session = lookup_session(path)
                     signature = _file_signature(path.stat())
-                    if before != signature:
-                        refreshed = lookup_session(path)
-                        # Appends may change every size sample. Retain an
-                        # agreed identity even under continuous growth. Only
-                        # adopt a changed registration when it belongs to the
-                        # sampled file, not a later replacement.
-                        if refreshed != initial_session:
-                            after = _file_signature(path.stat())
-                            if (after == signature or
-                                    before[:2] != signature[:2] == after[:2]):
-                                initial_session = refreshed
+                    changed_during_lookup = before != signature
                 else:
                     if self._checkpoint and match:
                         initial_session = match[1].lower()
@@ -349,6 +340,27 @@ class SessionScanner:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
                     pass
+            if changed_during_lookup:
+                # Read the sampled header BEFORE consulting the registry again.
+                # If the registry straddled a switch, the header digest alone
+                # binds this offset to the correct side. Neither a later append
+                # nor a second lookup can relabel that history as new work.
+                refreshed = lookup_session(path)
+                if refreshed != initial_session:
+                    if activation_head is not None:
+                        initial_session = None
+                    else:
+                        try:
+                            after = _file_signature(path.stat())
+                        except FileNotFoundError:
+                            after = None
+                        if after and (after == signature or
+                                      before[:2] != signature[:2] == after[:2]):
+                            initial_session = refreshed
+                        elif after and signature[:2] == after[:2]:
+                            # Locked, conflicting identities and no stable
+                            # sample: keep the fence rather than guess.
+                            initial_session = None
             # Keep both observations. The registration catches a switch
             # before the first read; the header catches a switch during the
             # boundary read, even if timestamps match and the registry has

@@ -410,6 +410,61 @@ class ScannerRecovery(unittest.TestCase):
             stream.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
 
+    def test_switch_either_side_of_growing_activation_sample(self):
+        for restart in (False, True):
+            for early in (False, True):
+                for atomic in (False, True):
+                    with self.subTest(restart=restart, early=early, atomic=atomic):
+                        self.path.write_bytes(self.meta + self.quiet * 3)
+                        calls = []
+
+                        def lookup(path):
+                            registered = 'another' if calls and early else 'fixture'
+                            calls.append(registered)
+                            if (len(calls) == 1) == early:
+                                new = self.root / 'swap' if atomic else path
+                                new.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+                                if atomic:
+                                    new.replace(path)
+                            else:
+                                with path.open('ab') as stream:
+                                    stream.write(self.quiet)
+                            return registered
+
+                        scanner = self.scanner()
+                        scanner.initialize(lookup)
+                        self.assertEqual(len(calls), 2)
+                        if restart:
+                            scanner = self.scanner()
+                        def requests():
+                            return [o.session_id for o in scanner.scan() if o.invoked_specswarm]
+                        self.assertEqual(requests(), [] if early else ['another'])
+                        self.assertEqual(self.scanner().scan(), [])
+                        with self.path.open('ab') as stream:
+                            stream.write(self.row)
+                        self.assertEqual(requests(), ['another'])
+                        self.assertEqual(self.scanner().scan(), [])
+
+    def test_registry_observation_fences_indistinguishable_stat(self):
+        from plotkeeper import sessions
+        # No observable change to size, inode or timestamps across lookup:
+        # A was the registered owner sampled, so a subsequent B is new.
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.path.write_bytes(self.meta + self.quiet)
+                stamp = sessions._file_signature(self.path.stat())
+                def rotate(path):
+                    path.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+                    return 'fixture'
+                scanner = self.scanner()
+                with mock.patch.object(sessions, '_file_signature', return_value=stamp):
+                    scanner.initialize(rotate)
+                self.assertEqual(self.path.stat().st_size, stamp[2])
+                if restart:
+                    scanner = self.scanner()
+                self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+                self.assertEqual(self.scanner().scan(), [])
+
     def test_busy_registry_keeps_session_across_appends_and_rotation(self):
         for restart in (False, True):
             for copy in (False, True):
