@@ -355,6 +355,42 @@ class ScannerRecovery(unittest.TestCase):
             stream.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
 
+    def test_registry_change_between_stat_and_open(self):
+        import sqlite3
+        registry = self.root / 'threads.sqlite'
+        catalog = ThreadCatalog(registry, self.root)
+        db = sqlite3.connect(registry)
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE threads(id TEXT,rollout_path TEXT)')
+        db.execute('INSERT INTO threads VALUES(?,?)', ('fixture', str(self.path)))
+        original = Path.open
+        for restart in (False, True):
+            for copy in (False, True):
+                with self.subTest(restart=restart, copy=copy):
+                    db.execute("UPDATE threads SET id='fixture'")
+                    db.commit()
+                    history = self.meta + self.row + self.quiet
+                    self.path.write_bytes(history)
+                    other = self.root / 'swap'
+                    other.write_bytes(history if copy else self.meta.replace(b'fixture', b'another') + self.row)
+
+                    def rotate(path, *args, **kwargs):
+                        if path == self.path and other.exists():
+                            other.replace(path)
+                            if not copy:
+                                db.execute("UPDATE threads SET id='another'")
+                                db.commit()
+                        return original(path, *args, **kwargs)
+
+                    scanner = self.scanner()
+                    with mock.patch.object(Path, 'open', rotate):
+                        scanner.initialize(catalog.locked_session)
+                    if restart:
+                        scanner = self.scanner()
+                    self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm],
+                                     [] if copy else ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_replaced_before_first_read_uses_activation_registry_not_current_registry(self):
         import sqlite3
         from plotkeeper import PlotkeeperService

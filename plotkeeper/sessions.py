@@ -292,6 +292,18 @@ class SessionScanner:
     def initialize(self, lookup_session=None) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         for path in self.root.rglob('*.jsonl'):
+            # Capture the fallback BEFORE observing the size. A path can
+            # rotate together with its registry row as soon as stat returns.
+            # Never use a later registry identity to label an earlier offset.
+            initial_session = None
+            if self._checkpoint:
+                match = re.fullmatch(
+                    r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
+                    r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl', path.name, re.I)
+                if match:
+                    initial_session = match[1].lower()
+                elif lookup_session:
+                    initial_session = lookup_session(path)
             try:
                 signature = _file_signature(path.stat())
             except FileNotFoundError:
@@ -324,8 +336,6 @@ class SessionScanner:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
                     pass
-            # When the original is locked, capture its identity now. A later
-            # registry lookup could already be pointing at its replacement.
             locked_session = None
             if original_head is not None and activation_head is None:
                 # The registry may already refer to the replacement. Prefer the
@@ -336,14 +346,8 @@ class SessionScanner:
                         locked_session = _meta(obj)[0]
                 except (ValueError, UnicodeError):
                     pass
-            if self._checkpoint and end and activation_head is None and not locked_session:
-                match = re.fullmatch(
-                    r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
-                    r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl', path.name, re.I)
-                if match:
-                    locked_session = match[1].lower()
-                elif lookup_session:
-                    locked_session = lookup_session(path)
+            if end and activation_head is None and not locked_session:
+                locked_session = initial_session
             self._save(str(path), _ScanState(signature, end, activation_head, observed_start=end,
                                              locked_session=locked_session))
 
@@ -515,7 +519,7 @@ class ThreadCatalog:
         return self.path.is_file()
 
     def locked_session(self, path: Path) -> str | None:
-        """Only queried at activation for a locked, nonstandard rollout."""
+        """Read-only fallback sampled before activation stats a nonstandard rollout."""
         if not self.available:
             return None
         try:
