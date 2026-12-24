@@ -235,15 +235,47 @@ class SessionScanner:
         self._set = watermark_set
         self._files: dict[str, _ScanState] = {}
 
+        owner = getattr(watermark_get, '__self__', None)
+        self._checkpoint = (getattr(owner, 'scan_checkpoint', None)
+                            if owner is getattr(watermark_set, '__self__', None) else None)
+
+    @staticmethod
+    def _boundary(handle, end):
+        # Check only the trailing fragment, in bounded blocks. Do not parse history.
+        while end:
+            start = max(0, end - 65536)
+            handle.seek(start)
+            block = handle.read(end - start)
+            if len(block) != end - start:
+                raise OSError('Transcript changed during activation')
+            newline = block.rfind(b'\n')
+            if newline >= 0:
+                return start + newline + 1
+            end = start
+        return 0
+
+    def _save(self, key, state):
+        if self._checkpoint:
+            self._set(key, state.offset, checkpoint=[state.signature, state.observed_start,
+                      state.head_digest.hex() if state.head_digest else None,
+                      state.observed_digest.hexdigest() if state.observed_digest else None])
+        else:
+            self._set(key, state.offset)
+        self._files[key] = state
+
     def initialize(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        for path in self.root.rglob("*.jsonl"):
+        for path in self.root.rglob('*.jsonl'):
             try:
                 signature = _file_signature(path.stat())
-                self._set(str(path), signature[2])
-                # Initialization deliberately excludes historical events,
-                # without opening or loading the existing transcripts.
-                self._files[str(path)] = _ScanState(signature, signature[2])
+                end = signature[2]
+                if self._checkpoint:
+                    with path.open('rb') as handle:
+                        if _file_signature(os.fstat(handle.fileno()))[:4] != signature[:4]:
+                            raise OSError('Transcript changed during activation')
+                        end = self._boundary(handle, end)
+                # Legacy stat-only callbacks defer the boundary check until first append.
+                self._save(str(path), _ScanState(signature, end, observed_start=end))
             except OSError:
                 continue
 
@@ -251,50 +283,61 @@ class SessionScanner:
         found: list[SessionObservation] = []
         if not self.root.exists():
             return found
-        for path in self.root.rglob("*.jsonl"):
+        for path in self.root.rglob('*.jsonl'):
             try:
                 key = str(path)
                 signature = _file_signature(path.stat())
                 previous = self._files.get(key)
                 if previous and previous.signature == signature:
                     continue
-                size = signature[2]
-                offset = previous.offset if previous else int(self._get(key) or 0)
-                previous_offset = offset
-                if previous and (signature[:2] != previous.signature[:2] or
-                                 size < previous.signature[2]):
-                    offset = 0
-                if size < offset:
-                    offset = 0  # truncated/rotated file; process current contents
-                with path.open("rb") as handle:
+                saved = None
+                if previous:
+                    offset = previous.offset
+                elif self._checkpoint:
+                    offset, saved = self._checkpoint(key)
+                else:
+                    offset = int(self._get(key) or 0)
+                with path.open('rb') as handle:
+                    # Use the opened file, not the stale directory observation.
+                    signature = _file_signature(path.stat())
+                    if _file_signature(os.fstat(handle.fileno()))[:4] != signature[:4]:
+                        continue
+                    size = signature[2]
                     head = handle.readline()
                     head_digest = hashlib.sha256(head).digest()
-                    if previous and previous.head_digest is not None and previous.head_digest != head_digest:
-                        offset = 0  # same-path rewrite, including one that grew
+                    prior = previous.signature if previous else tuple(saved[0]) if saved else None
+                    old_head = previous.head_digest if previous else (
+                        bytes.fromhex(saved[2]) if saved and saved[2] else None)
+                    if (size < offset or (prior and (signature[:2] != prior[:2] or size < prior[2]))
+                            or (old_head is not None and old_head != head_digest)):
+                        offset = 0
+                    elif offset and not old_head:
+                        offset = self._boundary(handle, offset)
                     metadata = {}
                     try:
                         obj = json.loads(head.decode("utf-8", "ignore"))
                         metadata = _payload(obj) if isinstance(obj, dict) else {}
                     except (ValueError, UnicodeError):
                         pass
-                    # A timestamp-only touch must not replay the ledger. Compare the
-                    # already-consumed bytes only on same-length changes; normal
-                    # appends keep streaming from the previous watermark.
-                    if (previous and offset and size == previous.signature[2]
-                            and previous.observed_digest is not None):
-                        check = hashlib.sha256()
-                        handle.seek(previous.observed_start)
+                    # Restore the observed range once after restart. Exclude the
+                    # activation prefix and keep normal appends incremental.
+                    start = previous.observed_start if previous else saved[1] if saved else 0
+                    start = min(offset, start)
+                    observed = hashlib.sha256()
+                    if offset and previous and previous.observed_digest is not None and size > prior[2]:
+                        observed = previous.observed_digest.copy()
+                    elif offset > start:
+                        handle.seek(start)
                         while handle.tell() < offset:
                             block = handle.read(min(65536, offset - handle.tell()))
                             if not block:
                                 raise OSError('Transcript changed during comparison')
-                            check.update(block)
-                        if check.digest() != previous.observed_digest.digest():
-                            offset = previous.observed_start
-                    if previous and previous.observed_digest is not None and offset == previous.offset:
-                        start, observed = previous.observed_start, previous.observed_digest.copy()
-                    else:
-                        start, observed = offset, hashlib.sha256()
+                            observed.update(block)
+                        expected = (previous.observed_digest.hexdigest()
+                                    if previous and previous.observed_digest is not None
+                                    else saved[3] if saved else None)
+                        if expected and observed.hexdigest() != expected:
+                            offset, observed = start, hashlib.sha256()
                     handle.seek(offset)
                     consumed_offset = offset
 
@@ -308,9 +351,10 @@ class SessionScanner:
                             yield raw.decode("utf-8", "ignore")
 
                     obs = parse_session(path, complete_lines(), delta_only=offset > 0, metadata=metadata)
-                if consumed_offset != previous_offset:
-                    self._set(key, consumed_offset)
-                self._files[key] = _ScanState(signature, consumed_offset, head_digest, start, observed)
+                    if (_file_signature(os.fstat(handle.fileno()))[:4] != signature[:4]
+                            or _file_signature(path.stat()) != signature):
+                        continue
+                self._save(key, _ScanState(signature, consumed_offset, head_digest, start, observed))
                 if obs:
                     found.append(obs)
             except (OSError, UnicodeError):

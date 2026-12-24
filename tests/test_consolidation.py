@@ -74,3 +74,64 @@ class Consolidation(unittest.TestCase):
                 self.assertIn('tkinter', probe)
             self.assertLess(tail.index('goto done'),tail.index(':python'))
             self.assertIn('python.exe -I -B -S',tail)
+
+
+class ScannerRecovery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.path = self.root / 'rollout.jsonl'
+        self.meta = b'{"type":"session_meta","payload":{"id":"fixture"}}\n'
+        self.row = b'{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"$specswarm"}]}}\n'
+        self.quiet = self.row.replace(b'$specswarm', b'ordinary12')
+        self.db = Ledger(self.root / 'fixture.db')
+        self.addCleanup(self.db.close_db)
+
+    def scanner(self):
+        from plotkeeper.sessions import SessionScanner
+        return SessionScanner(self.root, self.db.watermark, self.db.set_watermark)
+
+    def test_partial_record_at_activation(self):
+        self.path.write_bytes(self.meta + self.row[:-3])
+        s = self.scanner()
+        s.initialize()
+        self.assertEqual(self.db.watermark(str(self.path)), len(self.meta))
+        with self.path.open('ab') as stream:
+            stream.write(self.row[-3:])
+        self.assertTrue(s.scan()[0].invoked_specswarm)
+        self.assertEqual(s.scan(), [])
+
+    def test_rewrite_after_restart(self):
+        self.path.write_bytes(self.meta + self.quiet)
+        self.scanner().scan()
+        s = self.scanner()
+        self.assertEqual(s.scan(), [])
+        stamp = self.path.stat().st_mtime_ns
+        self.path.write_bytes(self.meta + self.row)
+        os.utime(self.path, ns=(stamp, stamp + 1000000000))
+        self.assertEqual([o.invoked_specswarm for o in s.scan()], [True])
+        self.assertEqual(s.scan(), [])
+
+    def test_replacement_before_restart(self):
+        self.path.write_bytes(self.meta + self.quiet)
+        self.scanner().scan()
+        replacement = self.root / 'replacement'
+        replacement.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+        replacement.replace(self.path)
+        self.assertEqual([o.session_id for o in self.scanner().scan()], ['another'])
+        self.assertEqual(self.scanner().scan(), [])
+
+    def test_replacement_during_open_once(self):
+        self.path.write_bytes(self.meta)
+        replacement = self.root / 'replacement'
+        replacement.write_bytes(self.meta + self.row)
+        original = Path.open
+        def rotate(path, *args, **kwargs):
+            if path == self.path and replacement.exists():
+                replacement.replace(path)
+            return original(path, *args, **kwargs)
+        s = self.scanner()
+        with mock.patch.object(Path, 'open', rotate):
+            seen = s.scan() + s.scan() + s.scan()
+        self.assertEqual([o.invoked_specswarm for o in seen], [True])

@@ -239,9 +239,22 @@ class Ledger:
         row = self.db.execute("SELECT byte_offset FROM watermarks WHERE path=?", (path,)).fetchone()
         return int(row[0]) if row else 0
 
-    def set_watermark(self, path: str, offset: int) -> None:
+    def scan_checkpoint(self, path: str):
+        row = self.db.execute(
+            "SELECT w.byte_offset,m.value FROM watermarks w LEFT JOIN meta m "
+            "ON m.key='scanner-v1:' || w.path WHERE w.path=?", (path,)).fetchone()
+        return (int(row[0]), json.loads(row[1]) if row[1] else None) if row else (0, None)
+
+    def set_watermark(self, path: str, offset: int, *, checkpoint=None) -> None:
+        # Identity and byte position must survive restart as one transaction.
         with self._lock, self.db:
             self.db.execute("INSERT INTO watermarks(path,byte_offset) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET byte_offset=excluded.byte_offset", (path, max(0, int(offset))))
+            key = 'scanner-v1:' + path
+            if checkpoint is None:
+                self.db.execute('DELETE FROM meta WHERE key=?', (key,))
+            else:
+                self.db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',
+                                (key, json.dumps(checkpoint)))
 
     @staticmethod
     def valid_root_session_id(session_id: str | None) -> bool:
