@@ -119,6 +119,35 @@ class ScannerRecovery(unittest.TestCase):
                     self.assertEqual([o.invoked_specswarm for o in scanner.scan()], [True])
                     self.assertEqual(self.scanner().scan(), [])
 
+    def test_replacement_during_activation_never_inherits_old_offset(self):
+        original = self.meta + self.quiet * 600
+        replacement = self.meta.replace(b'fixture', b'another')
+        for cut in (len(replacement), len(original)):
+            for restart in (False, True):
+                with self.subTest(cut=cut, restart=restart):
+                    self.path.write_bytes(original)
+                    scanner = self.scanner()
+                    boundary = scanner._boundary
+                    data = replacement + self.row + self.quiet * 599
+
+                    def replace(handle, end):
+                        offset = boundary(handle, end)
+                        self.path.write_bytes(data[:cut])
+                        return offset
+
+                    with mock.patch.object(scanner, '_boundary', replace):
+                        # The registry already follows the replacement.
+                        scanner.initialize(lambda path: 'another')
+                    self.assertEqual(self.path.stat().st_size, cut)
+                    if restart:
+                        scanner = self.scanner()
+                    with self.path.open('ab') as stream:
+                        if cut == len(replacement):
+                            stream.write(self.row)
+                    seen = scanner.scan()
+                    self.assertEqual([o.session_id for o in seen if o.invoked_specswarm], ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_partial_record_at_activation(self):
         self.path.write_bytes(self.meta + self.row[:-3])
         s = self.scanner()
@@ -222,7 +251,9 @@ class ScannerRecovery(unittest.TestCase):
                 path.write_bytes(prefix + line('different') + pad + line('claim: after') + report * 2)
                 changed, = self.scanner().scan()
                 self.assertEqual(len(changed.reports), 1)
-                self.assertEqual(len(changed.claims), 1)
+                # A new report is also a claim (CLAIM_RE). The unchanged
+                # explicit claim 'after' must not be returned again.
+                self.assertEqual([c['text'] for c in changed.claims], ['one'])
                 self.assertFalse(changed.invoked_specswarm)
                 self.assertEqual(self.scanner().scan(), [])
 

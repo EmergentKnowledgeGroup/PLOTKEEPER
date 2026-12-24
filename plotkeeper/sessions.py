@@ -298,20 +298,28 @@ class SessionScanner:
                 continue
             end = signature[2]
             activation_head = None
+            original_head = None
             if self._checkpoint:
                 try:
                     with path.open('rb') as handle:
                         opened = _file_signature(os.fstat(handle.fileno()))
-                        if opened[:2] == signature[:2] and opened[2] >= end:
-                            end = self._boundary(handle, end)
-                            if end:
-                                handle.seek(0)
-                                # A copy may truncate between the boundary and
-                                # header reads. Keep the fence provisional until
-                                # a complete header can establish identity.
-                                head = handle.readline()
+                        # Bind identity to the initial observation, not to the
+                        # file that happens to exist after reading its tail.
+                        # If the file changes, leave the original size provisional
+                        # and resolve the boundary on the first stable scan.
+                        if opened[:4] == signature[:4] and end:
+                            head = handle.readline(end)
+                            if _file_signature(os.fstat(handle.fileno()))[:4] == opened[:4]:
                                 if head.endswith(b'\n'):
-                                    activation_head = hashlib.sha256(head).digest()
+                                    original_head = head
+                                    boundary = self._boundary(handle, end)
+                                    if (_file_signature(os.fstat(handle.fileno()))[:4] == opened[:4]
+                                            and _file_signature(path.stat()) == signature):
+                                        end = boundary
+                                        activation_head = hashlib.sha256(head).digest()
+                                elif len(head) == end:
+                                    # No complete record existed at activation.
+                                    end = 0
                 except OSError:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
@@ -319,7 +327,16 @@ class SessionScanner:
             # When the original is locked, capture its identity now. A later
             # registry lookup could already be pointing at its replacement.
             locked_session = None
-            if self._checkpoint and end and activation_head is None:
+            if original_head is not None and activation_head is None:
+                # The registry may already refer to the replacement. Prefer the
+                # original session captured before the interrupted boundary read.
+                try:
+                    obj = json.loads(original_head)
+                    if isinstance(obj, dict) and obj.get('type') == 'session_meta':
+                        locked_session = _meta(obj)[0]
+                except (ValueError, UnicodeError):
+                    pass
+            if self._checkpoint and end and activation_head is None and not locked_session:
                 match = re.fullmatch(
                     r'rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-'
                     r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl', path.name, re.I)
