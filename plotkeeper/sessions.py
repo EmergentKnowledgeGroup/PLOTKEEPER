@@ -356,10 +356,10 @@ class SessionScanner:
                 key = str(path)
                 signature = _file_signature(path.stat())
                 previous = self._files.get(key)
-                # A stat-only fence from a temporary lock is not a completed
-                # checkpoint. Resolve it on the first readable poll, not after
-                # the next append (which could be a different session).
-                provisional = self._checkpoint and previous and previous.head_digest is None
+                # Activation alone is not a completed scan. Same-tick Windows
+                # rewrites can preserve every stat field. Check the header once
+                # before enabling the quiet-file fast path, just as on restart.
+                provisional = self._checkpoint and previous and previous.observed_digest is None
                 if previous and previous.signature == signature and not provisional:
                     continue
                 saved = None

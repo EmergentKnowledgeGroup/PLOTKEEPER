@@ -148,6 +148,21 @@ class ScannerRecovery(unittest.TestCase):
                     self.assertEqual([o.session_id for o in seen if o.invoked_specswarm], ['another'])
                     self.assertEqual(self.scanner().scan(), [])
 
+    def test_first_poll_checks_identity_even_when_file_stats_match(self):
+        from plotkeeper import sessions
+        self.path.write_bytes(self.meta + self.quiet)
+        original = sessions._file_signature(self.path.stat())
+        scanner = self.scanner()
+        scanner.initialize()
+        self.path.write_bytes(self.meta.replace(b'fixture', b'another') + self.row)
+        self.assertEqual(self.path.stat().st_size, original[2])
+        # Model a same-tick Windows rewrite with unchanged creation time.
+        with mock.patch.object(sessions, '_file_signature', return_value=original):
+            self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+            with mock.patch.object(Path, 'open', side_effect=AssertionError('quiet file reopened')):
+                self.assertEqual(scanner.scan(), [])
+        self.assertEqual(self.scanner().scan(), [])
+
     def test_partial_record_at_activation(self):
         self.path.write_bytes(self.meta + self.row[:-3])
         s = self.scanner()
