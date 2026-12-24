@@ -307,8 +307,15 @@ class SessionScanner:
                     signature = _file_signature(path.stat())
                     if before != signature:
                         refreshed = lookup_session(path)
-                        initial_session = (refreshed if _file_signature(path.stat()) == signature
-                                           else None)
+                        # Appends may change every size sample. Retain an
+                        # agreed identity even under continuous growth. Only
+                        # adopt a changed registration when it belongs to the
+                        # sampled file, not a later replacement.
+                        if refreshed != initial_session:
+                            after = _file_signature(path.stat())
+                            if (after == signature or
+                                    before[:2] != signature[:2] == after[:2]):
+                                initial_session = refreshed
                 else:
                     if self._checkpoint and match:
                         initial_session = match[1].lower()

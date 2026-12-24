@@ -410,6 +410,30 @@ class ScannerRecovery(unittest.TestCase):
             stream.write(self.row)
         self.assertEqual([o.invoked_specswarm for o in self.scanner().scan()], [True])
 
+    def test_busy_registry_keeps_session_across_appends_and_rotation(self):
+        for restart in (False, True):
+            for copy in (False, True):
+                with self.subTest(restart=restart, copy=copy):
+                    self.path.write_bytes(self.meta + self.row + self.quiet * 8)
+                    scanner = self.scanner()
+
+                    def observe(path):
+                        with path.open('ab') as stream:
+                            stream.write(self.quiet)
+                        return 'fixture'
+
+                    scanner.initialize(observe)
+                    self.assertEqual(self.db.scan_checkpoint(str(self.path))[1][5], 'fixture')
+                    other = self.root / 'swap'
+                    other.write_bytes(self.path.read_bytes() if copy else
+                                      self.meta.replace(b'fixture', b'another') + self.row)
+                    other.replace(self.path)
+                    if restart:
+                        scanner = self.scanner()
+                    self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm],
+                                     [] if copy else ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
     def test_registry_switch_before_stat_with_locked_replacement(self):
         old_stat = Path.stat
         for restart in (False, True):
