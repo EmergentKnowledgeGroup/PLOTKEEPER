@@ -148,6 +148,31 @@ class ScannerRecovery(unittest.TestCase):
                     self.assertEqual([o.session_id for o in seen if o.invoked_specswarm], ['another'])
                     self.assertEqual(self.scanner().scan(), [])
 
+    def test_same_tick_rotation_during_boundary_read(self):
+        from plotkeeper import sessions
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                history = self.meta + self.quiet * 600
+                replacement = self.meta.replace(b'fixture', b'another') + self.row + self.quiet * 599
+                self.assertEqual(len(history), len(replacement))
+                self.path.write_bytes(history)
+                stamp = sessions._file_signature(self.path.stat())
+                scanner = self.scanner()
+                boundary = scanner._boundary
+
+                def replace(handle, end):
+                    offset = boundary(handle, end)
+                    self.path.write_bytes(replacement)
+                    return offset
+
+                with mock.patch.object(sessions, '_file_signature', return_value=stamp), \
+                        mock.patch.object(scanner, '_boundary', replace):
+                    scanner.initialize(lambda _: 'another')
+                if restart:
+                    scanner = self.scanner()
+                self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm], ['another'])
+                self.assertEqual(self.scanner().scan(), [])
+
     def test_first_poll_checks_identity_even_when_file_stats_match(self):
         from plotkeeper import sessions
         self.path.write_bytes(self.meta + self.quiet)
@@ -401,6 +426,49 @@ class ScannerRecovery(unittest.TestCase):
                     scanner = self.scanner()
                     with mock.patch.object(sessions, '_file_signature', return_value=stamp), \
                             mock.patch.object(Path, 'open', rotate):
+                        scanner.initialize(lambda _: 'fixture')
+                    if restart:
+                        scanner = self.scanner()
+                    self.assertEqual([o.session_id for o in scanner.scan() if o.invoked_specswarm],
+                                     [] if copy else ['another'])
+                    self.assertEqual(self.scanner().scan(), [])
+
+    def test_same_tick_switch_followed_by_boundary_append(self):
+        from plotkeeper import sessions
+        old_open = Path.open
+        for restart in (False, True):
+            for copy in (False, True):
+                with self.subTest(restart=restart, copy=copy):
+                    history = self.meta + (self.row if copy else self.quiet)
+                    self.path.write_bytes(history)
+                    stamp = sessions._file_signature(self.path.stat())
+                    changed = history if copy else self.meta.replace(b'fixture', b'another') + self.row
+                    self.assertEqual(len(changed), len(history))
+
+                    def rotate(path, *args, **kwargs):
+                        if path == self.path:
+                            with old_open(path, 'wb') as stream:
+                                stream.write(changed)
+                        return old_open(path, *args, **kwargs)
+
+                    scanner = self.scanner()
+                    # The replacement can also grow while its tail is read.
+                    # Model a stable creation time, not a frozen size.
+                    signature = sessions._file_signature
+                    boundary = scanner._boundary
+
+                    def append_during_read(handle, end):
+                        offset = boundary(handle, end)
+                        with old_open(self.path, 'ab') as stream:
+                            stream.write(self.quiet)
+                        return offset
+
+                    def same_tick(stat):
+                        return signature(stat)[:3] + stamp[3:]
+
+                    with mock.patch.object(sessions, '_file_signature', same_tick), \
+                            mock.patch.object(Path, 'open', rotate), \
+                            mock.patch.object(scanner, '_boundary', append_during_read):
                         scanner.initialize(lambda _: 'fixture')
                     if restart:
                         scanner = self.scanner()

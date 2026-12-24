@@ -317,7 +317,6 @@ class SessionScanner:
                 continue
             end = signature[2]
             activation_head = None
-            original_head = None
             if self._checkpoint:
                 try:
                     with path.open('rb') as handle:
@@ -331,12 +330,11 @@ class SessionScanner:
                             head = handle.readline(end)
                             if _file_signature(os.fstat(handle.fileno()))[:4] == opened[:4]:
                                 if head.endswith(b'\n'):
-                                    original_head = head
+                                    activation_head = hashlib.sha256(head).digest()
                                     boundary = self._boundary(handle, end)
                                     if (_file_signature(os.fstat(handle.fileno()))[:4] == opened[:4]
                                             and _file_signature(path.stat()) == signature):
                                         end = boundary
-                                        activation_head = hashlib.sha256(head).digest()
                                 elif len(head) == end:
                                     # No complete record existed at activation.
                                     end = 0
@@ -344,27 +342,11 @@ class SessionScanner:
                     # Keep the original activation fence even when temporarily
                     # locked. First successful scan resolves its partial line.
                     pass
-            locked_session = None
-            if original_head is not None:
-                try:
-                    obj = json.loads(original_head)
-                    if isinstance(obj, dict) and obj.get('type') == 'session_meta':
-                        header_session = _meta(obj)[0]
-                        if activation_head is None:
-                            # The read was interrupted after a complete header.
-                            # Preserve that observed identity for the retry.
-                            locked_session = header_session
-                        elif (initial_session and header_session and
-                              initial_session.casefold() != header_session.casefold()):
-                            # A same-tick, same-length in-place replacement can
-                            # preserve even the creation time on Windows. Never
-                            # certify a conflicting header as the original.
-                            activation_head = None
-                            end = signature[2]
-                except (ValueError, UnicodeError):
-                    pass
-            if end and activation_head is None and not locked_session:
-                locked_session = initial_session
+            # Keep both observations. The registration catches a switch
+            # before the first read; the header catches a switch during the
+            # boundary read, even if timestamps match and the registry has
+            # already advanced. Neither must overwrite the other.
+            locked_session = initial_session if end else None
             self._save(str(path), _ScanState(signature, end, activation_head, observed_start=end,
                                              locked_session=locked_session))
 
@@ -422,12 +404,12 @@ class SessionScanner:
                     # A writer may truncate and refill the existing file. Compare
                     # session identity on the first readable head, not just on
                     # an inode change (timestamps may also be preserved).
-                    if prior and offset and old_head is None:
+                    if prior and offset:
                         identity = previous.locked_session if previous else saved[5] if len(saved) > 5 else None
                         if identity and session_id:
                             if identity.casefold() != session_id.casefold():
                                 offset = 0
-                        elif signature != prior:
+                        elif old_head is None and signature != prior:
                             logging.getLogger(__name__).warning(
                                 'Locked transcript changed before identity was available; '
                                 'preserving history. Repeat any missed request in a new session.')
@@ -442,7 +424,9 @@ class SessionScanner:
                         if size < fence:
                             continue
                         offset = self._boundary(handle, fence)
-                    elif offset and not old_head:
+                    elif offset and (not old_head or provisional or (saved and saved[3] is None)):
+                        # A complete activation header can survive an interrupted
+                        # tail read. Re-align the provisional end before parsing.
                         offset = self._boundary(handle, offset)
                     # Restore the observed range once after restart. Exclude the
                     # activation prefix and keep normal appends incremental.
